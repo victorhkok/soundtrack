@@ -1531,6 +1531,42 @@ def api_stream(token):
                     headers=resp_headers)
 
 
+@app.route('/api/stream/<token>/refresh', methods=['POST'])
+def api_stream_refresh(token):
+    '''Re-resolve a token whose upstream audio URL went stale.
+
+    Aggregator audio links are often signed or short-lived, and the
+    upstream can reset mid-stream; the <audio> element then errors –
+    including in the background, where the user only sees a dead lock
+    screen. Re-match the same title/artist from scratch (library
+    ignored, so the fresh search returns a live URL), mint a new token
+    and return it; the frontend swaps it in and keeps playing.'''
+    entry = REGISTRY.get(token)
+    if not entry:
+        return jsonify({'error': 'expired'}), 404
+    song = entry['song_info']
+    title = getattr(song, 'song_name', '') or ''
+    artist = getattr(song, 'singers', '') or ''
+    if not title:
+        return jsonify({'error': '无法重新解析'}), 502
+    sources = [s for s in ['JBSouMusicClient', 'MiguMusicClient',
+                           'BodianMusicClient', 'TuneHubMusicClient']
+               if s in SUPPORTED_SOURCES]
+    fresh = _match_entry({'title': title, 'artist': artist,
+                          'duration_ms': 0},
+                         sources, use_library=False)
+    if not fresh:
+        return jsonify({'error': '无法重新解析'}), 502
+    new_song, source = fresh
+    try:
+        _library.save_track(new_song, source)
+    except Exception:
+        pass
+    new_token = REGISTRY.add(new_song, source)
+    return jsonify({'token': new_token,
+                    'track': _track_payload(new_song, new_token)})
+
+
 @app.route('/api/cover/<token>')
 def api_cover(token):
     '''Proxy cover art (some hosts block hotlinking / need referer).'''

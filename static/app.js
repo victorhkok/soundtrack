@@ -425,10 +425,39 @@ $('#nextBtn').onclick = () => step(1);
 audio.addEventListener('ended', () => step(1));
 audio.addEventListener('play', () => syncPlayIcon(true));
 audio.addEventListener('pause', () => syncPlayIcon(false));
-audio.addEventListener('error', () => {
+// a token's upstream link can die mid-play (signed/short-lived URLs,
+// upstream resets) – the element errors and the lock screen goes stale.
+// Retry once with a freshly re-resolved token; if that fails too, move
+// on to the next song instead of stalling on a dead link.
+const refreshed = new Set();
+audio.addEventListener('error', async () => {
   const code = audio.error ? audio.error.code : 0;
+  const tok = currentToken;
+  if (tok && !refreshed.has(tok) && code >= 2 && code <= 4) {
+    refreshed.add(tok);
+    toast('音频链接失效，正在换个音源…');
+    try {
+      const data = await fetch(`/api/stream/${tok}/refresh`, { method: 'POST' }).then((r) => r.json());
+      if (data && data.token && data.track) {
+        const nt = data.token, t = data.track;
+        tracks.set(nt, t);
+        tracks.delete(tok);
+        const qi = queue.indexOf(tok);
+        if (qi >= 0) queue[qi] = nt;
+        if (pl) { const oi = pl.order.indexOf(tok); if (oi >= 0) pl.order[oi] = nt; }
+        currentToken = nt;
+        const row = document.querySelector(`.row[data-token="${tok}"]`);
+        if (row) row.dataset.token = nt;
+        setMediaSession(t);
+        audio.src = `/api/stream/${nt}`;
+        audio.play().catch(() => toast('无法播放该曲目'));
+        return;
+      }
+    } catch { /* fall through to the failure path */ }
+  }
   toast(code === 4 ? '音频加载失败：上游链接失效或被拦截，换个音源再试'
                    : '音频加载失败，请重试');
+  step(1);
 });
 
 function syncPlayIcon(playing) {
