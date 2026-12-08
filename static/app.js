@@ -824,12 +824,82 @@ $('#importGo').onclick = async () => {
     const data = await res.json();
     if (!res.ok) { note.textContent = data.error || '导入失败'; btn.disabled = false; return; }
     closeImport();
+    if (data.duplicate) { openExistingPlaylist(data); return; }
     startPlaylist(data);
   } catch (err) {
     note.textContent = '导入失败：' + err.message;
     btn.disabled = false;
   }
 };
+
+function pendingRow(e) {
+  const li = document.createElement('li');
+  li.className = 'row pending';
+  li.dataset.idx = e.index;
+  li.innerHTML = `
+    <div class="r-cover"><span class="ph">…</span></div>
+    <div class="r-title">
+      <div class="name">${esc(e.title)}</div>
+      <div class="artist">${esc(e.artist) || '—'}</div>
+    </div>
+    <div class="r-album">—</div>
+    <div class="r-dur">—</div>
+    <div class="r-size">—</div>
+    <div class="r-src"><span class="tag wait">待匹配</span></div>
+    <div class="r-act"></div>`;
+  return li;
+}
+
+/* duplicate import: open the stored playlist as-is — no new match job,
+   no re-parsing. Matched songs are playable straight from the library;
+   the rest stay un-found until 历史导入 → 重新匹配 continues them. */
+function openExistingPlaylist(data) {
+  exitPlaylist();
+  hideLibrary();
+  closeSrcMore();
+  if (searchES) { searchES.close(); searchES = null; }
+
+  tracks.clear();
+  queue = [];
+  $('#results').innerHTML = '';
+  $('#placeholder').hidden = true;
+  $('#resultsHead').hidden = false;
+
+  $('#plBar').hidden = false;
+  $('#plName').textContent = data.name || '导入的歌单';
+  $('#plName').title = data.name || '';
+  $('#plStat').textContent = `已匹配 ${data.matched} / ${data.total}（歌单已存在，未重新解析）`;
+  $('#plPlayAll').disabled = true;
+  $('#plStop').disabled = true;
+  $('#plResume').hidden = true;
+
+  pl = { jobId: null, playlist_id: data.playlist_id, total: data.total,
+         matched: data.matched, rows: new Array(data.total),
+         order: new Array(data.total), es: null,
+         finished: true, cancelled: false };
+
+  data.entries.forEach((e, i) => {
+    const li = pendingRow(e);
+    $('#results').appendChild(li);
+    pl.rows[e.index] = li;
+    const t = data.tracks && data.tracks[i];
+    if (t) {
+      tracks.set(t.token, t);
+      pl.order[e.index] = t.token;
+      fillRow(li, t);
+      const firstUnresolved = $('#results').querySelector('.row.pending, .row.miss');
+      if (firstUnresolved && firstUnresolved !== li) $('#results').insertBefore(li, firstUnresolved);
+    } else {
+      li.classList.add('miss');
+      li.querySelector('.r-src').innerHTML = '<span class="tag miss">未找到</span>';
+    }
+  });
+
+  queue = pl.order.filter(Boolean);
+  $('#plPlayAll').disabled = queue.length === 0;
+  if (data.warnings && data.warnings.length) toast(data.warnings.join('；'));
+  toast(`歌单已存在：${data.matched}/${data.total} 首可播放，未重新解析`);
+}
 
 function startPlaylist(data) {
   exitPlaylist();
@@ -855,20 +925,7 @@ function startPlaylist(data) {
          finished: false, cancelled: false };
 
   data.entries.forEach((e) => {
-    const li = document.createElement('li');
-    li.className = 'row pending';
-    li.dataset.idx = e.index;
-    li.innerHTML = `
-      <div class="r-cover"><span class="ph">…</span></div>
-      <div class="r-title">
-        <div class="name">${esc(e.title)}</div>
-        <div class="artist">${esc(e.artist) || '—'}</div>
-      </div>
-      <div class="r-album">—</div>
-      <div class="r-dur">—</div>
-      <div class="r-size">—</div>
-      <div class="r-src"><span class="tag wait">待匹配</span></div>
-      <div class="r-act"></div>`;
+    const li = pendingRow(e);
     $('#results').appendChild(li);
     pl.rows[e.index] = li;
   });
@@ -944,7 +1001,9 @@ function exitPlaylist() {
   if (pl) {
     pl.cancelled = true;
     if (pl.es) pl.es.close();
-    try { fetch(`/api/playlist/${pl.jobId}/cancel`, { method: 'POST' }); } catch { /* ignore */ }
+    if (pl.jobId) {
+      try { fetch(`/api/playlist/${pl.jobId}/cancel`, { method: 'POST' }); } catch { /* ignore */ }
+    }
   }
   pl = null;
   $('#plBar').hidden = true;
@@ -965,7 +1024,7 @@ $('#plStop').onclick = () => {
   pl.cancelled = true;
   $('#plResume').hidden = true;
   if (pl.es) { pl.es.close(); pl.es = null; }
-  fetch(`/api/playlist/${pl.jobId}/cancel`, { method: 'POST' }).catch(() => {});
+  if (pl.jobId) fetch(`/api/playlist/${pl.jobId}/cancel`, { method: 'POST' }).catch(() => {});
   $('#plStop').disabled = true;
   $('#plStat').textContent = `已停止（${pl.matched}/${pl.total}）`;
 };

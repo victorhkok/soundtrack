@@ -1254,6 +1254,60 @@ def api_playlist_import():
         sources = ['JBSouMusicClient', 'MiguMusicClient', 'BodianMusicClient', 'TuneHubMusicClient']
         sources = [s for s in sources if s in SUPPORTED_SOURCES]
 
+    # duplicate import: this playlist is already in the account's history
+    # with the same tracks — do not create a job or re-run matching; open
+    # the stored playlist with its already-matched songs playable from the
+    # local library. (Use 历史导入 → 重新匹配 to continue matching the rest.)
+    existing = _library.find_playlist(_current_user(), parsed['name'], entries)
+    if existing:
+        try:
+            _library.save_playlist(_current_user(), parsed['name'],
+                                   parsed['kind'], len(entries), sources,
+                                   [{'index': i, 'title': e['title'],
+                                     'artist': e.get('artist', ''),
+                                     'duration_ms': int(e.get('duration_ms') or 0)}
+                                    for i, e in enumerate(entries)])
+        except Exception:
+            traceback.print_exc()
+        stored = existing['entries'] or []
+        tracks = []
+        for e in stored:
+            t = None
+            try:
+                row = _library.find_track(e['title'], e.get('artist', ''),
+                                          int(e.get('duration_ms') or 0))
+                song = _library.rebuild_song(row) if row else None
+                if song is not None and getattr(song, 'download_url', None):
+                    token = REGISTRY.add(song, row['source'] or sources[0])
+                    t = _track_payload(song, token)
+            except Exception:
+                t = None
+            tracks.append(t)
+        # the playable count is what the library can actually serve right
+        # now (it can exceed the stored count when other runs matched more
+        # songs since); show that number, and store it back.
+        matched_now = sum(1 for t in tracks if t)
+        if matched_now != existing['matched']:
+            try:
+                _library.update_playlist_matched(existing['id'], matched_now)
+            except Exception:
+                pass
+        return jsonify({
+            'duplicate': True,
+            'playlist_id': existing['id'],
+            'name': existing['name'],
+            'kind': existing['kind'],
+            'total': len(stored),
+            'matched': matched_now,
+            'sources': existing['sources'],
+            'entries': [{'index': i, 'title': e['title'],
+                         'artist': e.get('artist', ''),
+                         'duration_ms': int(e.get('duration_ms') or 0)}
+                        for i, e in enumerate(stored)],
+            'tracks': tracks,
+            'warnings': warnings,
+        })
+
     job_id = uuid.uuid4().hex[:12]
     job = {
         'id': job_id,
