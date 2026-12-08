@@ -965,6 +965,12 @@ def _resolve_stream(job):
                         payload = {'index': index, 'status': 'miss', 'matched': matched, 'total': total}
                     yield 'event: item\ndata: ' + json.dumps(payload, ensure_ascii=False) + '\n\n'
                     last_beat = time.time()
+                    if job.get('playlist_id'):
+                        try:
+                            _library.update_playlist_matched(
+                                job['playlist_id'], matched)
+                        except Exception:
+                            pass
             if job.get('cancel'):
                 break
             if pending and time.time() - last_beat > 5:
@@ -1237,8 +1243,21 @@ def api_playlist_import():
             PLAYLISTS.pop(k, None)
         PLAYLISTS[job_id] = job
 
+    # per-account history: this import is filed under the current user
+    # (Basic Auth username, or the st_auth cookie user), so each account
+    # keeps and re-runs only its own playlists
+    playlist_id = None
+    try:
+        playlist_id = _library.save_playlist(
+            _current_user(), job['name'], job['kind'], len(job['entries']),
+            sources, job['entries'])
+        job['playlist_id'] = playlist_id
+    except Exception:
+        traceback.print_exc()
+
     return jsonify({
         'job_id': job_id,
+        'playlist_id': playlist_id,
         'name': job['name'],
         'kind': job['kind'],
         'sources': sources,
@@ -1362,6 +1381,80 @@ def api_library_play(track_id):
 @app.route('/api/library/<int:track_id>', methods=['DELETE'])
 def api_library_delete(track_id):
     if _library.delete_track(track_id):
+        return jsonify({'ok': True})
+    return jsonify({'error': 'not found'}), 404
+
+
+# ---------------------------------------------------------------------------
+# imported playlist history, per account
+# ---------------------------------------------------------------------------
+def _current_user():
+    '''Basic Auth username (or the st_auth cookie user); 'local' when the
+    server runs without AUTH_USERS (loopback / single-user use).'''
+    return getattr(request, '_auth_user', None) or 'local'
+
+
+@app.route('/api/playlists')
+def api_playlists():
+    return jsonify({'playlists': _library.list_playlists(_current_user())})
+
+
+@app.route('/api/playlists/<int:pid>')
+def api_playlist_get(pid):
+    row = _library.get_playlist(_current_user(), pid)
+    if not row:
+        return jsonify({'error': 'not found'}), 404
+    return jsonify(row)
+
+
+@app.route('/api/playlists/<int:pid>/rematch', methods=['POST'])
+def api_playlist_rematch(pid):
+    '''Start a new match job from a stored playlist. The match checks the
+    local library first, so songs matched before come back instantly;
+    the history row's matched count is refreshed in place.'''
+    row = _library.get_playlist(_current_user(), pid)
+    if not row:
+        return jsonify({'error': 'not found'}), 404
+    entries = row['entries'] or []
+    sources = [s for s in (row['sources'] or []) if s in SUPPORTED_SOURCES][:4]
+    if not sources:
+        sources = ['JBSouMusicClient', 'MiguMusicClient',
+                   'BodianMusicClient', 'TuneHubMusicClient']
+        sources = [s for s in sources if s in SUPPORTED_SOURCES]
+    job_id = uuid.uuid4().hex[:12]
+    job = {
+        'id': job_id,
+        'name': row['name'],
+        'kind': row['kind'],
+        'entries': [{'index': i, 'title': e['title'], 'artist': e.get('artist', ''),
+                     'duration_ms': int(e.get('duration_ms') or 0)}
+                    for i, e in enumerate(entries)],
+        'sources': sources,
+        'cancel': False,
+        'created': time.time(),
+        'playlist_id': pid,
+    }
+    with PL_LOCK:
+        stale = [k for k, v in PLAYLISTS.items()
+                 if time.time() - v['created'] > 6 * 3600]
+        for k in stale:
+            PLAYLISTS.pop(k, None)
+        PLAYLISTS[job_id] = job
+    return jsonify({
+        'job_id': job_id,
+        'playlist_id': pid,
+        'name': job['name'],
+        'kind': job['kind'],
+        'sources': sources,
+        'entries': job['entries'],
+        'total': len(job['entries']),
+        'warnings': [],
+    })
+
+
+@app.route('/api/playlists/<int:pid>', methods=['DELETE'])
+def api_playlist_delete(pid):
+    if _library.delete_playlist(_current_user(), pid):
         return jsonify({'ok': True})
     return jsonify({'error': 'not found'}), 404
 

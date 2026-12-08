@@ -173,6 +173,10 @@
         <label class="modal-limit">只匹配前 <input type="number" id="importLimit" min="0" max="300" step="10" value="0"> 首</label>
       </div>
       <div class="modal-note" id="importNote"></div>
+      <div class="history" id="historyWrap" hidden>
+        <div class="history-head">历史导入 <span id="historyCount"></span></div>
+        <ul class="history-list" id="historyList"></ul>
+      </div>
     </div>
     <div class="modal-foot">
       <button type="button" class="btn-ghost" id="importCancel">取消</button>

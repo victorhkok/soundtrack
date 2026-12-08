@@ -337,8 +337,13 @@ const esc = (s) => (s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;
 /* ------------------------------------------------------------------ */
 let audioCtx = null, analyser = null, srcNode = null, vizData = null, vizRAF = null;
 
+// the spectrum canvas is hidden below 1200px anyway; on iOS the graph also
+// breaks background playback, so only build it on a wide desktop browser
+const HAS_VIZ = window.matchMedia('(min-width: 1201px)').matches &&
+  !/iPad|iPhone|iPod/.test(navigator.userAgent || '');
+
 function ensureAudioGraph() {
-  if (audioCtx) return;
+  if (!HAS_VIZ || audioCtx) return;
   const AC = window.AudioContext || window.webkitAudioContext;
   audioCtx = new AC();
   srcNode = audioCtx.createMediaElementSource(audio);
@@ -356,7 +361,8 @@ function play(token) {
   if (!t) return;
   currentToken = token;
   ensureAudioGraph();
-  if (audioCtx.state === 'suspended') audioCtx.resume();
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  setMediaSession(t);
 
   audio.src = `/api/stream/${token}`;
   audio.play().catch(() => toast('无法播放该曲目'));
@@ -392,6 +398,28 @@ $('#playBtn').onclick = () => {
   if (audio.paused) { if (audioCtx?.state === 'suspended') audioCtx.resume(); audio.play(); }
   else audio.pause();
 };
+
+/* lock screen / Control Center: show the track and let its buttons work.
+   Without this, iOS shows only the page title and no working controls. */
+function setMediaSession(t) {
+  if (!('mediaSession' in navigator)) return;
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: t.song_name || '未知曲目',
+      artist: t.singers || '',
+      album: t.album || '',
+      artwork: t.cover_url ? [{ src: location.origin + '/api/cover/' + t.token, sizes: '512x512', type: 'image/jpeg' }] : [],
+    });
+  } catch { /* older browsers: metadata is best-effort */ }
+}
+if ('mediaSession' in navigator) {
+  try {
+    navigator.mediaSession.setActionHandler('play', () => audio.play());
+    navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+    navigator.mediaSession.setActionHandler('previoustrack', () => step(-1));
+    navigator.mediaSession.setActionHandler('nexttrack', () => step(1));
+  } catch { /* not supported: ignore */ }
+}
 $('#prevBtn').onclick = () => step(-1);
 $('#nextBtn').onclick = () => step(1);
 audio.addEventListener('ended', () => step(1));
@@ -645,6 +673,7 @@ function openImport() {
   note.textContent = '';
   note.classList.remove('ok');
   $('#importModal').hidden = false;
+  loadHistory();
   setTimeout(() => $('#importText').focus(), 40);
 }
 function closeImport() {
@@ -771,6 +800,10 @@ function connectMatchStream(attempt) {
         tracks.set(t.token, t);
         pl.order[d.index] = t.token;
         fillRow(li, t);
+        // matched first: lift the row above pending / missed ones, so the
+        // playable songs are always at the top while the rest still match
+        const firstUnresolved = $('#results').querySelector('.row.pending, .row.miss');
+        if (firstUnresolved && firstUnresolved !== li) $('#results').insertBefore(li, firstUnresolved);
       } else {
         li.classList.add('miss');
         li.querySelector('.r-src').innerHTML = '<span class="tag miss">未找到</span>';
@@ -960,3 +993,47 @@ $('#libFilter').oninput = () => {
   renderLibRows(!q ? libRows : libRows.filter((r) =>
     (`${r.title} ${r.artist}`).toLowerCase().includes(q)));
 };
+
+/* ------------------------------------------------------------------ */
+/* imported playlist history (per account)                             */
+/* ------------------------------------------------------------------ */
+const fmtHistDate = (ts) => {
+  const d = new Date(ts * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+async function loadHistory() {
+  const wrap = $('#historyWrap');
+  const list = $('#historyList');
+  list.innerHTML = '<li class="history-empty">加载中…</li>';
+  wrap.hidden = false;
+  const res = await fetch('/api/playlists').then((r) => r.json()).catch(() => null);
+  if (!res || !res.playlists) { list.innerHTML = '<li class="history-empty">历史记录读取失败</li>'; return; }
+  const rows = res.playlists;
+  $('#historyCount').textContent = rows.length ? `（${rows.length}）` : '';
+  if (!rows.length) { list.innerHTML = '<li class="history-empty">还没有导入记录，导入一次歌单后会出现在这里</li>'; return; }
+  list.innerHTML = '';
+  rows.forEach((r) => {
+    const li = document.createElement('li');
+    li.className = 'history-item';
+    li.innerHTML = `
+      <div class="history-main">
+        <div class="history-name">${esc(r.name)}</div>
+        <div class="history-meta">${r.matched} / ${r.total} 首 · ${fmtHistDate(r.updated_at || r.created_at)}</div>
+      </div>
+      <button type="button" class="history-rematch">重新匹配</button>
+      <button type="button" class="history-del" title="删除这条记录">✕</button>`;
+    li.querySelector('.history-rematch').onclick = async () => {
+      const data = await fetch(`/api/playlists/${r.id}/rematch`, { method: 'POST' }).then((x) => x.json()).catch(() => null);
+      if (!data || !data.job_id) { toast('重新匹配失败'); return; }
+      closeImport();
+      startPlaylist(data);
+    };
+    li.querySelector('.history-del').onclick = async () => {
+      const ok = await fetch(`/api/playlists/${r.id}`, { method: 'DELETE' }).then((x) => x.ok).catch(() => false);
+      if (ok) loadHistory();
+    };
+    list.appendChild(li);
+  });
+}

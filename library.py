@@ -87,6 +87,21 @@ def init_db():
                     'ON tracks(title_norm, artist_norm, duration_ms)')
         _DB.execute('CREATE INDEX IF NOT EXISTS idx_tracks_updated '
                     'ON tracks(updated_at DESC)')
+        # imported playlists, one row per import, owned by an account
+        _DB.execute('''CREATE TABLE IF NOT EXISTS playlists (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user TEXT NOT NULL DEFAULT '',
+            name TEXT NOT NULL,
+            kind TEXT DEFAULT '',
+            total INTEGER DEFAULT 0,
+            matched INTEGER DEFAULT 0,
+            sources TEXT DEFAULT '[]',
+            entries TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )''')
+        _DB.execute('CREATE INDEX IF NOT EXISTS idx_playlists_user '
+                    'ON playlists(user, updated_at DESC)')
         _DB.commit()
         return _DB
 
@@ -259,6 +274,80 @@ def touch_played(track_id):
 def count_tracks():
     with _LOCK:
         return _db().execute('SELECT COUNT(*) FROM tracks').fetchone()[0]
+
+
+# ---------------------------------------------------------------------------
+# imported playlists (history, per account)
+# ---------------------------------------------------------------------------
+def save_playlist(user, name, kind, total, sources, entries):
+    '''One row per import; returns the playlist id.'''
+    now = time.time()
+    with _LOCK:
+        db = _db()
+        cur = db.execute('''INSERT INTO playlists
+            (user, name, kind, total, matched, sources, entries,
+             created_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?)''',
+            (user or '', name or '导入的歌单', kind or '', int(total or 0), 0,
+             json.dumps(list(sources or []), ensure_ascii=False),
+             json.dumps(list(entries or []), ensure_ascii=False), now, now))
+        db.commit()
+        return cur.lastrowid
+
+
+def list_playlists(user, limit=50):
+    '''History rows for one account, newest first (entries omitted).'''
+    with _LOCK:
+        db = _db()
+        cur = db.execute('''SELECT id, user, name, kind, total, matched,
+            sources, created_at, updated_at FROM playlists
+            WHERE user=? ORDER BY updated_at DESC LIMIT ?''',
+            (user or '', int(limit)))
+        cols = [c[0] for c in cur.description]
+        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+        for r in rows:
+            try:
+                r['sources'] = json.loads(r['sources'] or '[]')
+            except Exception:
+                r['sources'] = []
+        return rows
+
+
+def get_playlist(user, playlist_id):
+    with _LOCK:
+        db = _db()
+        cur = db.execute('SELECT * FROM playlists WHERE id=? AND user=?',
+                         (int(playlist_id), user or ''))
+        row = cur.fetchone()
+        if not row:
+            return None
+        out = dict(zip([c[0] for c in cur.description], row))
+        try:
+            out['sources'] = json.loads(out['sources'] or '[]')
+        except Exception:
+            out['sources'] = []
+        try:
+            out['entries'] = json.loads(out['entries'] or '[]')
+        except Exception:
+            out['entries'] = []
+        return out
+
+
+def update_playlist_matched(playlist_id, matched):
+    with _LOCK:
+        db = _db()
+        db.execute('''UPDATE playlists SET matched=?, updated_at=?
+            WHERE id=?''', (int(matched or 0), time.time(), int(playlist_id)))
+        db.commit()
+
+
+def delete_playlist(user, playlist_id):
+    with _LOCK:
+        db = _db()
+        cur = db.execute('DELETE FROM playlists WHERE id=? AND user=?',
+                         (int(playlist_id), user or ''))
+        db.commit()
+        return cur.rowcount > 0
 
 
 def rebuild_song(row):
