@@ -1,0 +1,57 @@
+# 声轨 Soundtrack — 与 Windows 版 venv 一致的锁定版本
+# Python 3.12 / 3.13（推荐 3.13，x86_64）
+
+# Web 框架
+Flask==3.1.3
+
+# musicdl 2.14.2 运行依赖
+aigpy==2022.7.8.1
+av==17.1.0
+beautifulsoup4==4.15.0
+bleach==6.4.0
+brotli==1.2.1
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+click==8.5.1
+construct==2.8.8
+cryptography==46.0.7
+curl_cffi==0.17.0
+emoji==2.16.0
+fake-useragent==2.2.0
+filetype==1.2.0
+idna==3.21
+json_repair==0.64.10
+lxml==6.2.1
+m3u8==6.0.0
+markdown-it-py==4.3.0
+mdurl==0.1.2
+mutagen==1.48.1
+nodejs-wheel==24.19.0
+nodejs-wheel-binaries==24.19.0
+orjson==3.13.0
+packaging==26.4
+pathvalidate==3.3.1
+platformdirs==4.14.9
+prettytable==3.19.0
+prompt_toolkit==3.0.53
+protobuf==6.33.6
+puremagic==2.3.0
+pycparser==3.12
+pycryptodome==3.24.1
+pycryptodomex==3.24.2
+pymp4==1.4.0
+pywidevine==1.9.0
+requests==2.34.2
+rich==14.3.4
+soupsieve==4.1.4
+tabulate==0.10.0
+tinytag==2.3.2
+typing_extensions==4.16.0
+urllib3==2.8.0
+wcwidth==0.9.6
+webencodings==0.6.1
+websocket-client==1.9.2
+ytmusicapi==1.12.4
+
+# musicdl 本体以本地源码安装：pip install --no-deps -e ./repo

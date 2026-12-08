@@ -1,0 +1,1389 @@
+'''
+Function:
+    A modern web-based music search / download / player powered by musicdl.
+
+    The hard, slow part of musicdl is search: for every track it resolves the real
+    audio URL (network round-trips), which is why a naive blocking call feels frozen.
+    This server never blocks on that. It drives musicdl's per-result `_search` itself,
+    watches the shared result list grow, and streams every track to the browser the
+    instant it is resolved (Server-Sent Events). A per-source watchdog abandons any
+    source that hangs, so one stuck platform can never freeze the whole UI.
+
+Author:
+    Built on top of CharlesPikachu/musicdl.
+'''
+import os
+import re
+import time
+import uuid
+import json
+import queue
+import difflib
+import threading
+import base64
+import hashlib
+import hmac
+import secrets
+import requests
+from urllib.parse import unquote
+from flask import Flask, request, Response, jsonify, send_from_directory, stream_with_context
+
+try:
+    from curl_cffi import requests as _cc_requests
+except Exception:  # pragma: no cover - curl_cffi is in requirements.txt
+    _cc_requests = None
+
+from musicdl import musicdl
+
+# --- timeout safety net for musicdl internals --------------------------------
+# Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
+# BaseMusicClient.get/post have NO timeout and retry 3x, and dozens of its
+# direct requests.get/post calls (lyrics, third-party URL resolvers) also
+# have none. When an upstream host stalls the TLS handshake (as
+# c.musicapp.migu.cn/strategy/listen-url does from datacenter egress — plain
+# requests ReadTimeouts after 15s, curl_cffi answers in ~3s), the worker
+# thread hangs in ssl.read forever; the app's watchdog can only stop
+# *waiting* for it, the result is lost and the thread leaks. Both patches
+# below bound every musicdl HTTP call, so a stall fails fast instead.
+try:
+    from musicdl.modules.sources.base import BaseMusicClient as _BaseClient
+    _orig_client_get = _BaseClient.get
+    _orig_client_post = _BaseClient.post
+
+    def _timed_client_get(self, url, **kwargs):
+        kwargs.setdefault('timeout', (8, 20))
+        return _orig_client_get(self, url, **kwargs)
+
+    def _timed_client_post(self, url, **kwargs):
+        kwargs.setdefault('timeout', (8, 20))
+        return _orig_client_post(self, url, **kwargs)
+
+    _BaseClient.get = _timed_client_get
+    _BaseClient.post = _timed_client_post
+except Exception:
+    pass  # musicdl layout changed; per-call timeouts still apply elsewhere
+
+
+def _timed_requests(func):
+    def wrapper(url, **kwargs):
+        kwargs.setdefault('timeout', (10, 20))
+        return func(url, **kwargs)
+    return wrapper
+
+
+# only patch the module-level functions musicdl calls directly without a
+# timeout (lyrics, third-party resolvers); app code passes explicit timeouts
+requests.get = _timed_requests(requests.get)
+requests.post = _timed_requests(requests.post)
+requests.head = _timed_requests(requests.head)
+
+
+# ---------------------------------------------------------------------------
+# configuration
+# ---------------------------------------------------------------------------
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(HERE, 'static')
+# Linux / Docker: point this at a mounted volume to persist downloads.
+DOWNLOAD_DIR = os.environ.get('DOWNLOAD_DIR') or os.path.join(HERE, 'downloads')
+os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+
+# All 57 clients musicdl registers, minus the ones that cannot run without extra
+# credentials (they raise on __init__, so they must never be built blindly).
+GROUPS = [
+    ('cn',     '华语主流'),
+    ('global', '国际流媒体'),
+    ('audio',  '有声书 / 电台'),
+    ('agg',    '聚合搜索'),
+    ('third',  '第三方站点'),
+]
+
+SUPPORTED_SOURCES = {
+    # ---- 华语主流 --------------------------------------------------------
+    'MiguMusicClient':      {'label': '咪咕音乐',   'short': 'Migu',      'group': 'cn', 'site': 'music.migu.cn',    'default': False},
+    'NeteaseMusicClient':   {'label': '网易云音乐', 'short': 'Netease',   'group': 'cn', 'site': 'music.163.com',    'default': False},
+    'QQMusicClient':        {'label': 'QQ音乐',     'short': 'QQ',        'group': 'cn', 'site': 'y.qq.com',         'default': False},
+    'KugouMusicClient':     {'label': '酷狗音乐',   'short': 'Kugou',     'group': 'cn', 'site': 'kugou.com',        'default': False},
+    'KuwoMusicClient':      {'label': '酷我音乐',   'short': 'Kuwo',      'group': 'cn', 'site': 'kuwo.cn',          'default': False},
+    'QianqianMusicClient':  {'label': '千千音乐',   'short': 'Qianqian',  'group': 'cn', 'site': 'music.taihe.com',  'default': False},
+    'BilibiliMusicClient':  {'label': '哔哩哔哩',   'short': 'Bilibili',  'group': 'cn', 'site': 'bilibili.com',     'default': False},
+    'SodaMusicClient':      {'label': '汽水音乐',   'short': 'Soda',      'group': 'cn', 'site': 'douyin.com/qishui','default': False},
+    'BodianMusicClient':    {'label': '波点音乐',   'short': 'Bodian',    'group': 'cn', 'site': 'bodian.kuwo.cn',   'default': False},
+    'StreetVoiceMusicClient':{'label': '街声',      'short': 'StreetVoice','group': 'cn','site': 'streetvoice.cn',   'default': False},
+    'FiveSingMusicClient':  {'label': '5sing',      'short': '5sing',     'group': 'cn', 'site': '5sing.kugou.com',  'default': False},
+    'MOOVMusicClient':      {'label': 'MOOV',       'short': 'MOOV',      'group': 'cn', 'site': 'moov.hk',          'default': False},
+    # ---- 国际流媒体 ------------------------------------------------------
+    'YouTubeMusicClient':   {'label': 'YouTube Music', 'short': 'YouTube','group': 'global', 'site': 'music.youtube.com', 'default': False},
+    'SpotifyMusicClient':   {'label': 'Spotify',    'short': 'Spotify',   'group': 'global', 'site': 'open.spotify.com', 'default': False},
+    'AppleMusicClient':     {'label': 'Apple Music','short': 'Apple',     'group': 'global', 'site': 'music.apple.com',  'default': False},
+    'DeezerMusicClient':    {'label': 'Deezer',     'short': 'Deezer',    'group': 'global', 'site': 'deezer.com',       'default': False},
+    'QobuzMusicClient':     {'label': 'Qobuz',      'short': 'Qobuz',     'group': 'global', 'site': 'play.qobuz.com',   'default': False},
+    'JooxMusicClient':      {'label': 'JOOX',       'short': 'JOOX',      'group': 'global', 'site': 'joox.com',         'default': False},
+    'SoundCloudMusicClient':{'label': 'SoundCloud','short': 'SoundCloud','group': 'global', 'site': 'soundcloud.com',   'default': False},
+    'JamendoMusicClient':   {'label': 'Jamendo',    'short': 'Jamendo',   'group': 'global', 'site': 'jamendo.com',      'default': False},
+    'FMAMusicClient':       {'label': 'Free Music Archive', 'short': 'FMA','group': 'global','site': 'freemusicarchive.org','default': False},
+    'AudiusMusicClient':    {'label': 'Audius',     'short': 'Audius',    'group': 'global', 'site': 'audius.co',        'default': False},
+    'JioSaavnMusicClient':  {'label': 'JioSaavn',   'short': 'JioSaavn',  'group': 'global', 'site': 'jiosaavn.com',     'default': False},
+    'CCMixterMusicClient':  {'label': 'ccMixter',   'short': 'ccMixter',  'group': 'global', 'site': 'ccmixter.org',     'default': False},
+    'OpenGameArtMusicClient':{'label': 'OpenGameArt','short': 'OpenGameArt','group': 'global','site': 'opengameart.org','default': False},
+    'WikimediaCommonsMusicClient':{'label': '维基共享', 'short': 'Wikimedia','group': 'global','site': 'commons.wikimedia.org','default': False},
+    'SunoMusicClient':      {'label': 'Suno',       'short': 'Suno',      'group': 'global', 'site': 'suno.com',         'default': False},
+    # ---- 有声书 / 电台 ---------------------------------------------------
+    'XimalayaMusicClient':  {'label': '喜马拉雅',   'short': 'Ximalaya',  'group': 'audio', 'site': 'ximalaya.com',     'default': False},
+    'LizhiMusicClient':     {'label': '荔枝FM',     'short': 'Lizhi',     'group': 'audio', 'site': 'lizhi.fm',         'default': False},
+    'QingtingMusicClient':  {'label': '蜻蜓FM',     'short': 'Qingting',  'group': 'audio', 'site': 'qingting.fm',      'default': False},
+    'LRTSMusicClient':      {'label': '懒人听书',   'short': 'LRTS',      'group': 'audio', 'site': 'lrts.me',          'default': False},
+    'ITunesMusicClient':    {'label': 'iTunes 播客','short': 'iTunes',    'group': 'audio', 'site': 'apple.com/itunes','default': False},
+    # ---- 聚合搜索 --------------------------------------------------------
+    'MP3JuiceMusicClient':  {'label': 'MP3Juice',   'short': 'MP3Juice',  'group': 'agg', 'site': 'mp3juice.co',       'default': False},
+    'TuneHubMusicClient':   {'label': 'TuneHub',    'short': 'TuneHub',   'group': 'agg', 'site': 'tunehub.sayqz.com', 'default': False},
+    'GDStudioMusicClient':  {'label': 'GDStudio',   'short': 'GDStudio',  'group': 'agg', 'site': 'music.gdstudio.xyz','default': False},
+    'MyFreeMP3MusicClient': {'label': 'MyFreeMP3',  'short': 'MyFreeMP3', 'group': 'agg', 'site': 'myfreemp3.com.cn',  'default': False},
+    'JBSouMusicClient':     {'label': 'JBSou',      'short': 'JBSou',     'group': 'agg', 'site': 'jbsou.cn',          'default': True},
+    'XiaoBaiMusicClient':   {'label': 'XiaoBai',    'short': 'XiaoBai',   'group': 'agg', 'site': 'music.90svip.cn',   'default': False},
+    # ---- 第三方站点 ------------------------------------------------------
+    'MituMusicClient':      {'label': 'QQMP3',      'short': 'QQMP3',     'group': 'third', 'site': 'qqmp3.vip',        'default': False},
+    'BuguyyMusicClient':    {'label': 'Buguyy',     'short': 'Buguyy',    'group': 'third', 'site': 'buguyy.top',       'default': False},
+    'GequbaoMusicClient':   {'label': '歌曲宝',     'short': 'Gequbao',   'group': 'third', 'site': 'gequbao.com',      'default': False},
+    'YinyuedaoMusicClient': {'label': '1MP3',       'short': '1MP3',      'group': 'third', 'site': '1mp3.top',         'default': False},
+    'FangpiMusicClient':    {'label': 'Fangpi',     'short': 'Fangpi',    'group': 'third', 'site': 'fangpiw.com',      'default': False},
+    'GequhaiMusicClient':   {'label': '歌曲海',     'short': 'Gequhai',   'group': 'third', 'site': 'gequhai.com',      'default': False},
+    'HTQYYMusicClient':     {'label': 'HTQYY',      'short': 'HTQYY',     'group': 'third', 'site': 'htqyy.com',        'default': False},
+    'TwoT58MusicClient':    {'label': '2T58',       'short': '2T58',      'group': 'third', 'site': '2t58.com',         'default': False},
+    'YinyuekuMusicClient':  {'label': '音乐库',     'short': 'Yinyueku',  'group': 'third', 'site': 'yinyueku.cn',      'default': False},
+    'GequkeMusicClient':    {'label': '歌曲客',     'short': 'Gequke',    'group': 'third', 'site': 'gequke.com',       'default': False},
+    'MGMP3MusicClient':     {'label': 'MGMP3',      'short': 'MGMP3',     'group': 'third', 'site': 'mgmp3.top',        'default': False},
+    'LeedodoMusicClient':   {'label': 'Leedodo',    'short': 'Leedodo',   'group': 'third', 'site': 'music.leedodo.com','default': False},
+    'SgogoMusicClient':     {'label': 'Sgogo',      'short': 'Sgogo',     'group': 'third', 'site': 'sgogo.com',        'default': False},
+    'XMFWAVMusicClient':    {'label': 'XMFWAV',     'short': 'XMFWAV',    'group': 'third', 'site': 'xmfwav.com',       'default': False},
+}
+
+# Registered by musicdl but unusable here: they raise in __init__ unless extra
+# credentials are supplied, and building one would abort the whole client set.
+UNAVAILABLE_SOURCES = {
+    'TIDALMusicClient':     {'label': 'TIDAL',  'group': 'global', 'site': 'tidal.com',
+                             'reason': '需要登录 Cookie（default_search_cookies）才能初始化'},
+    'XiagebaMusicClient':   {'label': '下歌吧', 'group': 'third',  'site': 'xiageba.liumingye.cn',
+                             'reason': '需要配置 quark_parser_config（夸克网盘 Cookie）'},
+    'FiveSongMusicClient':  {'label': '5song',  'group': 'third',  'site': '5song.xyz',
+                             'reason': '需要配置 quark_parser_config（夸克网盘 Cookie）'},
+    'KKWSMusicClient':      {'label': 'KKWS',   'group': 'third',  'site': 'kkws.cc',
+                             'reason': '需要配置 quark_parser_config（夸克网盘 Cookie）'},
+    'HeishanMusicClient':   {'label': 'Heishan', 'group': 'third', 'site': '163cn.cc',
+                             'reason': '需要配置 quark_parser_config（夸克网盘 Cookie）'},
+}
+
+SOURCE_ORDER = list(SUPPORTED_SOURCES.keys())
+
+SEARCH_SIZE_PER_SOURCE = 8       # how many tracks to try to resolve per source
+PER_SOURCE_TIMEOUT = 60          # seconds before a hanging source is abandoned
+                                 # (aggregators that work from overseas egress,
+                                 # e.g. JBSou, need ~40s for a full page)
+RESULT_EXT_TO_MIME = {
+    'mp3': 'audio/mpeg', 'flac': 'audio/flac', 'wav': 'audio/wav',
+    'm4a': 'audio/mp4', 'aac': 'audio/aac', 'ape': 'audio/x-ape', 'ogg': 'audio/ogg',
+}
+
+
+# ---------------------------------------------------------------------------
+# musicdl client manager (one MusicClient, lazily built, holds all sources)
+# ---------------------------------------------------------------------------
+class ClientManager:
+    '''Builds clients on demand, one per source.
+
+    musicdl can construct all 57 sources at once, but that costs ~10s and a
+    single unconfigured source raises and aborts the whole batch. Building
+    lazily keeps the first search instant and isolates failures.
+    '''
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._clients = {}
+
+    def _build(self, source):
+        # musicdl's own search/parse/download use plain `requests` unless these
+        # flags are set; plain requests' TLS fingerprint is dropped at the
+        # handshake by NetEase/QQ/Kugou-class hosts from this server's egress
+        # (SSLEOFError), which is why search returned 0 results on every
+        # source. curl_cffi impersonates Chrome and is already a dependency.
+        cfg = {source: {'search_size_per_source': SEARCH_SIZE_PER_SOURCE,
+                        'disable_print': True,
+                        'max_retries': 1,
+                        'enable_search_curl_cffi': True,
+                        'enable_parse_curl_cffi': True,
+                        'enable_download_curl_cffi': True}}
+        mc = musicdl.MusicClient(music_sources=[source], init_music_clients_cfg=cfg)
+        return mc.music_clients[source]
+
+    def client(self, source):
+        with self._lock:
+            client = self._clients.get(source)
+            if client is None:
+                client = self._build(source)
+                self._clients[source] = client
+            return client
+
+
+MANAGER = ClientManager()
+
+
+# ---------------------------------------------------------------------------
+# in-memory registry: token -> resolved track (so play/download need no re-search)
+# ---------------------------------------------------------------------------
+class TrackRegistry:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._tracks = {}
+
+    def add(self, song_info, source):
+        token = uuid.uuid4().hex[:16]
+        client = MANAGER.client(source)
+        headers = dict(getattr(client, 'default_download_headers', {}) or {})
+        headers.update(dict(getattr(song_info, 'default_download_headers', {}) or {}))
+        cookies = dict(getattr(client, 'default_download_cookies', {}) or {})
+        cookies.update(dict(getattr(song_info, 'default_download_cookies', {}) or {}))
+        with self._lock:
+            self._tracks[token] = {
+                'song_info': song_info,
+                'source': source,
+                'headers': headers,
+                'cookies': cookies,
+            }
+        return token
+
+    def get(self, token):
+        with self._lock:
+            return self._tracks.get(token)
+
+
+REGISTRY = TrackRegistry()
+
+
+class _NullProgress:
+    '''A no-op stand-in for rich.Progress so we can call musicdl's `_search`
+    without rendering anything to a terminal.'''
+    def add_task(self, *a, **k): return 0
+    def update(self, *a, **k): pass
+    def advance(self, *a, **k): pass
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def __getattr__(self, _): return lambda *a, **k: None
+
+
+def _track_payload(song_info, token):
+    '''Serialize a SongInfo into the minimal JSON the frontend needs.'''
+    def s(v):
+        return '' if v is None else str(v)
+    ext = s(song_info.ext).lower().lstrip('.')
+    return {
+        'token': token,
+        'source': SUPPORTED_SOURCES.get(s(song_info.source), {}).get('short', s(song_info.source)),
+        'source_label': SUPPORTED_SOURCES.get(s(song_info.source), {}).get('label', s(song_info.source)),
+        'song_name': s(song_info.song_name) or '未知曲目',
+        'singers': s(song_info.singers) or '未知艺人',
+        'album': s(song_info.album),
+        'ext': ext,
+        'file_size': s(song_info.file_size),
+        'duration': s(song_info.duration),
+        'cover_url': s(song_info.cover_url),
+        'has_lyric': bool(getattr(song_info, 'lyric', None)),
+        'lossless': ext in {'flac', 'wav', 'ape', 'alac'},
+    }
+
+
+# ---------------------------------------------------------------------------
+# streaming search: drive musicdl per result, emit each track as it resolves
+# ---------------------------------------------------------------------------
+def search_stream(keyword, sources):
+    '''Generator yielding SSE messages. Every source runs concurrently; each
+    resolved track is pushed the moment musicdl appends it to its result list.'''
+    out = queue.Queue()
+    seen_identifiers = set()
+    seen_lock = threading.Lock()
+    active = {'n': 0}
+
+    def emit(event, data):
+        out.put(f'event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n')
+
+    def run_source(source):
+        try:
+            client = MANAGER.client(source)
+            progress = _NullProgress()
+            try:
+                search_urls = client._constructsearchurls(keyword=keyword, rule={}, request_overrides={})
+            except Exception as err:
+                emit('source_error', {'source': source, 'message': str(err)})
+                return
+            buckets = [[] for _ in search_urls]
+            threads = []
+            for i, url in enumerate(search_urls):
+                t = threading.Thread(
+                    target=_safe_search,
+                    args=(client, keyword, url, buckets[i], progress),
+                    daemon=True,
+                )
+                t.start()
+                threads.append(t)
+
+            deadline = time.time() + PER_SOURCE_TIMEOUT
+            cursors = [0] * len(buckets)
+            count = 0
+            while True:
+                drained = _drain(buckets, cursors, source, seen_identifiers, seen_lock, emit)
+                count += drained
+                alive = any(t.is_alive() for t in threads)
+                if not alive or time.time() > deadline:
+                    break
+                time.sleep(0.12)
+            # final flush of anything that landed at the very end
+            count += _drain(buckets, cursors, source, seen_identifiers, seen_lock, emit)
+            timed_out = any(t.is_alive() for t in threads)
+            emit('source_done', {'source': source, 'count': count, 'timed_out': timed_out})
+        except Exception as err:
+            emit('source_error', {'source': source, 'message': str(err)})
+        finally:
+            with seen_lock:
+                active['n'] -= 1
+                if active['n'] == 0:
+                    out.put(None)  # sentinel: all sources finished
+
+    valid = [s for s in SOURCE_ORDER if s in sources]
+    if not valid:
+        yield 'event: done\ndata: {"count": 0}\n\n'
+        return
+
+    active['n'] = len(valid)
+    for source in valid:
+        emit('source_start', {'source': source,
+                              'label': SUPPORTED_SOURCES[source]['label']})
+        threading.Thread(target=run_source, args=(source,), daemon=True).start()
+
+    total = 0
+    while True:
+        msg = out.get()
+        if msg is None:
+            break
+        if msg.startswith('event: result'):
+            total += 1
+        yield msg
+    yield f'event: done\ndata: {{"count": {total}}}\n\n'
+
+
+def _safe_search(client, keyword, url, bucket, progress):
+    '''Call musicdl's private `_search` defensively.
+
+    The signature of `_search` differs between musicdl versions and between
+    sources (some accept `progress_id`, most newer ones dropped it), so bind
+    only the keyword arguments the resolved method actually declares.
+    '''
+    try:
+        import inspect
+        try:
+            params = inspect.signature(client._search).parameters
+        except (TypeError, ValueError):
+            params = None
+        kwargs = dict(keyword=keyword, search_url=url, request_overrides={}, song_infos=bucket)
+        if params is None or 'progress' in params:
+            kwargs['progress'] = progress
+        if params is not None and 'progress_id' in params:
+            kwargs['progress_id'] = 0
+        client._search(**kwargs)
+    except Exception:
+        pass
+
+
+def _drain(buckets, cursors, source, seen, lock, emit):
+    '''Emit every newly-appeared track across all page buckets; dedup by id.'''
+    emitted = 0
+    for i, bucket in enumerate(buckets):
+        while cursors[i] < len(bucket):
+            song_info = bucket[cursors[i]]
+            cursors[i] += 1
+            try:
+                ident = str(getattr(song_info, 'identifier', None))
+                with lock:
+                    if ident in seen:
+                        continue
+                    seen.add(ident)
+                token = REGISTRY.add(song_info, source)
+                emit('result', _track_payload(song_info, token))
+                emitted += 1
+            except Exception:
+                continue
+    return emitted
+
+
+# ---------------------------------------------------------------------------
+# playlist import
+#   text / csv / json  -> entries
+#   netease playlist   -> entries (public API, no login needed)
+#   soda (qishui) link -> entries (best effort, share page is JS-rendered)
+# then every entry is matched against musicdl sources to get a playable track
+# ---------------------------------------------------------------------------
+PLAYLISTS = {}
+PL_LOCK = threading.Lock()
+MATCH_CACHE = {}
+CACHE_LOCK = threading.Lock()
+
+BROWSER_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+              '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
+NETEASE_HEADERS = {'User-Agent': BROWSER_UA, 'Referer': 'https://music.163.com/'}
+NETEASE_LAST_ERR = ''      # why the last netease read came back empty (for the UI)
+
+URL_RE = re.compile(r'https?://[^\s\'"<>，。]+')
+# playlist?id= / playlist/123 / playlist_id= / m/playlist?id= / #/playlist?id=
+NETEASE_ID_RE = re.compile(r'(?:playlist\?id=|playlist_id=|playlistid=|playlist/)(\d{4,})')
+NETEASE_SHORT_HOSTS = ('163cn.tv', '163cn.link', '163cn.cn', '163cn.top', 'music.163.com')
+# anything that looks like a netease share link, including the text around it
+NETEASE_ANY_RE = re.compile(r'(163cn\.\w+|music\.163\.com|y\.music\.163\.com|'
+                            r'(?:^|[^\d])playlist\?id=)(\S*)', re.I)
+HEADER_WORDS = {'歌名', '歌曲', '曲名', '标题', '序号', '歌手', '艺人', '作者', '专辑',
+                '时长', 'name', 'title', 'song', 'artist', 'author', 'album', 'singer'}
+NOISE_RE = re.compile(r'^(共\s*\d+\s*首|歌单[:：]|播放列表|收藏|已选\s*\d+|总计)')
+
+
+def _norm(text):
+    '''Normalise a title/artist for fuzzy comparison.'''
+    s = (text or '').lower()
+    s = re.sub(r'[\(（\[【].*?[\)）\]】]', '', s)          # drop (Live) / （伴奏）
+    s = re.sub(r'[\s\-_·.,，。!！?？\'"“”‘’&+/、~]', '', s)
+    return s
+
+
+def _sim(a, b):
+    a, b = _norm(a), _norm(b)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    if a in b or b in a:
+        # containment still has to pay for the extra words: "稻香" vs "稻香remix"
+        return 0.92 * (min(len(a), len(b)) / max(len(a), len(b)))
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+VERSION_WORDS = ('remix', 'live', 'cover', '伴奏', '现场', '演唱会', 'dj', 'instrumental',
+                 '纯音乐', '翻唱', '片段', '铃声', '试听',
+                 # 中文/英文里常见的“换了个版本”说法，都不该当原版
+                 '混音', '弹唱', '钢琴版', '慢摇', 'dj版', 'karaoke', 'acoustic',
+                 'extended', 'instrumental version', '伴奏版', 'edit', '编辑', '重制')
+
+
+def _parse_dur(text):
+    m = re.match(r'^\s*(\d{1,2}):(\d{2})\s*$', str(text or ''))
+    return int(m.group(1)) * 60 + int(m.group(2)) if m else None
+
+
+# ---------- outbound http (browser TLS fingerprint) ----------
+# music.163.com / 163cn.tv drop the Python `requests` TLS fingerprint at the
+# handshake (SSLEOFError: UNEXPECTED_EOF_WHILE_READING) from this server's
+# datacenter egress — the same signature seen earlier on JD p.3.cn. A Chrome
+# impersonation via curl_cffi gets past it; plain requests is only a fallback.
+_CC_IMPERSONATE = 'chrome131'
+
+
+def _http_get(url, headers=None, timeout=15, allow_redirects=True):
+    '''GET with a Chrome TLS fingerprint, falling back to plain requests.
+
+    Returns a requests-like response (has .status_code, .url, .text, .json()).
+    Raises the last exception if both transports fail.
+    '''
+    headers = dict(headers or {})
+    last_err = None
+    if _cc_requests is not None:
+        try:
+            return _cc_requests.get(url, headers=headers, timeout=timeout,
+                                    impersonate=_CC_IMPERSONATE,
+                                    allow_redirects=allow_redirects)
+        except Exception as err:
+            last_err = err
+    try:
+        return requests.get(url, headers=headers, timeout=timeout,
+                            allow_redirects=allow_redirects, verify=False)
+    except Exception as err:
+        raise last_err if last_err is not None else err
+
+
+# ---------- netease ----------
+def _follow_short(url, tries=2):
+    '''Resolve a 163cn.tv share short link to the final playlist URL.
+
+    The share link answers 302 to `y.music.163.com/m/playlist?id=...`; that hop is
+    occasionally flaky (CDN 302 without Location, proxy hiccup, rate limit), so we
+    retry and also sniff the playlist id out of the HTML / redirect chain.
+    Uses a Chrome TLS fingerprint (see _http_get): plain `requests` is dropped
+    at the TLS handshake by music.163.com from this server's egress.
+    Kept short on purpose: the whole import request must finish well inside
+    the reverse-proxy timeout, otherwise the browser gets a 502.
+    Returns (final_url_or_None, last_error_str_or_None).
+    '''
+    last_err = None
+    for attempt in range(tries):
+        try:
+            resp = _http_get(url, headers=NETEASE_HEADERS, timeout=10,
+                             allow_redirects=True)
+            final = resp.url or url
+            if NETEASE_ID_RE.search(final):
+                return final, None
+            # the landing page usually embeds the id somewhere
+            m = NETEASE_ID_RE.search(resp.text or '')
+            if m:
+                return f'https://music.163.com/playlist?id={m.group(1)}', None
+            # follow Location manually: some CDN edges skip the 302 body
+            hops = 0
+            nxt = resp.headers.get('Location')
+            while nxt and hops < 5:
+                if NETEASE_ID_RE.search(nxt):
+                    return nxt if nxt.startswith('http') else 'https:' + nxt, None
+                nxt = _http_get(nxt, headers=NETEASE_HEADERS, timeout=10,
+                                allow_redirects=False).headers.get('Location')
+                hops += 1
+            last_err = f'短链跳转后没有歌单 ID（HTTP {resp.status_code}）'
+        except Exception as err:
+            last_err = f'{type(err).__name__}: {err}'
+        if attempt < tries - 1:
+            time.sleep(0.5 * (attempt + 1))
+    return None, last_err
+
+
+def _netease_from_id(pid):
+    '''Return (playlist_name, [{'title','artist'}...]) for a public netease id.'''
+    global NETEASE_LAST_ERR
+    NETEASE_LAST_ERR = ''
+    name, entries = '', []
+    try:
+        detail = _http_get(f'https://music.163.com/api/v6/playlist/detail?id={pid}&n=1000',
+                           headers=NETEASE_HEADERS, timeout=15).json()
+        code = detail.get('code')
+        pl = detail.get('playlist') or {}
+        if code not in (200, None):
+            NETEASE_LAST_ERR = f'网易云接口返回 code={code}'
+        elif not pl:
+            NETEASE_LAST_ERR = '网易云没返回歌单内容（多半是私密歌单 / 「我喜欢的音乐」需要登录 cookie）'
+        name = pl.get('name') or ''
+        total = pl.get('trackCount') or 0
+        inline = pl.get('tracks') or []
+        for t in inline:
+            entries.append({'title': t.get('name') or '',
+                            'artist': '/'.join(a.get('name', '') for a in (t.get('ar') or [])),
+                            'duration_ms': t.get('dt') or t.get('duration') or 0})
+        if len(entries) < total:
+            done = {t.get('id') for t in inline}
+            ids = [t.get('id') for t in (pl.get('trackIds') or []) if t.get('id') not in done]
+            for i in range(0, len(ids), 200):
+                batch = ids[i:i + 200]
+                payload = _http_get(
+                    'https://music.163.com/api/song/detail?ids=' + json.dumps(batch),
+                    headers=NETEASE_HEADERS, timeout=15).json()
+                for s in payload.get('songs') or []:
+                    entries.append({'title': s.get('name') or '',
+                                    'artist': '/'.join(a.get('name', '')
+                                                       for a in (s.get('artists') or [])),
+                                    'duration_ms': s.get('duration') or s.get('dt') or 0})
+    except Exception as err:
+        NETEASE_LAST_ERR = f'{type(err).__name__}: {err}'
+
+    if not entries:                       # mirror fallback
+        for host in ('https://api.injahow.cn/meting/?type=playlist&id=',
+                     'https://api.i-meto.com/meting/api?server=netease&type=playlist&id='):
+            try:
+                arr = _http_get(host + str(pid), headers=NETEASE_HEADERS, timeout=15).json()
+                for it in arr:
+                    entries.append({'title': it.get('name') or it.get('title') or '',
+                                    'artist': it.get('artist') or it.get('author') or ''})
+                if entries:
+                    break
+            except Exception:
+                continue
+    return name or f'网易云歌单 {pid}', entries
+
+
+# ---------- soda / douyin ----------
+def _walk_pairs(node, out):
+    if isinstance(node, dict):
+        title = node.get('title') or node.get('song_name') or node.get('name')
+        artist = node.get('artist') or node.get('author') or node.get('singer')
+        if not artist and isinstance(node.get('artists'), list):
+            artist = '/'.join(a.get('name', '') if isinstance(a, dict) else str(a)
+                              for a in node['artists'])
+        if isinstance(title, str) and title.strip() and isinstance(artist, str):
+            if title.strip() and artist.strip():
+                out.append({'title': title.strip(), 'artist': artist.strip()})
+        for v in node.values():
+            _walk_pairs(v, out)
+    elif isinstance(node, list):
+        for v in node:
+            _walk_pairs(v, out)
+
+
+def _soda_from_url(url):
+    '''Best effort: the share page is a JS app, so look for embedded JSON state.'''
+    html = requests.get(url, headers={'User-Agent': BROWSER_UA}, timeout=20).text
+    blobs = []
+    m = re.search(r'<script[^>]+id="RENDER_DATA"[^>]*>(.*?)</script>', html, re.S)
+    if m:
+        blobs.append(unquote(m.group(1)))
+    for pat in (r'window\._SSR_DATA\s*=\s*(\{.*?\})\s*;?\s*</script>',
+                r'__INITIAL_STATE__\s*=\s*(\{.*?\})\s*;?\s*</script>',
+                r'_ROUTER_DATA\s*=\s*(\{.*?\})\s*;?\s*</script>'):
+        mm = re.search(pat, html, re.S)
+        if mm:
+            blobs.append(mm.group(1))
+    entries = []
+    for blob in blobs:
+        try:
+            found = []
+            _walk_pairs(json.loads(blob), found)
+            entries.extend(found)
+        except Exception:
+            continue
+    # dedup, keep order
+    seen, uniq = set(), []
+    for e in entries:
+        k = (_norm(e['title']), _norm(e['artist']))
+        if k in seen:
+            continue
+        seen.add(k)
+        uniq.append(e)
+    title = None
+    mt = re.search(r'<title>(.*?)</title>', html, re.S)
+    if mt:
+        title = re.sub(r'\s*[-|｜].*$', '', mt.group(1)).strip()
+    return title or '汽水音乐歌单', uniq
+
+
+# ---------- text / csv / json ----------
+SPLITTERS = ('\t', ' - ', ' – ', ' — ', '｜', '|')
+
+
+def _split_line(line):
+    s = line.strip().strip('"\'')
+    s = re.sub(r'^\s*\d{1,3}\s*[.、)．]\s*', '', s)
+    s = s.strip()
+    m = re.match(r'^《(.+?)》\s*[-–—]?\s*(.*)$', s)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    for sep in SPLITTERS:
+        if sep in s:
+            a, b = s.split(sep, 1)
+            return a.strip(), b.strip()
+    if s.count(',') == 1:
+        a, b = s.split(',', 1)
+        if len(a) < 80 and len(b) < 80:
+            return a.strip(), b.strip()
+    if s.count('，') == 1:
+        a, b = s.split('，', 1)
+        if len(a) < 80 and len(b) < 80:
+            return a.strip(), b.strip()
+    return s, ''
+
+
+def _parse_table(lines):
+    first = lines[0]
+    delim = '\t' if '\t' in first else (',' if ',' in first else ('，' if '，' in first else None))
+    if not delim:
+        return None
+    cols = [c.strip().strip('"').lower() for c in first.split(delim)]
+    ti = next((i for i, c in enumerate(cols) if c in
+               ('歌名', '歌曲', '曲名', '标题', 'name', 'title', 'song', 'song_name')), None)
+    ai = next((i for i, c in enumerate(cols) if c in
+               ('歌手', '艺人', '作者', 'artist', 'author', 'singer', 'artists')), None)
+    if ti is None:
+        return None
+    out = []
+    for line in lines[1:]:
+        parts = [p.strip().strip('"') for p in line.split(delim)]
+        if len(parts) <= ti or not parts[ti]:
+            continue
+        out.append({'title': parts[ti],
+                    'artist': parts[ai] if ai is not None and len(parts) > ai else ''})
+    return out
+
+
+def _parse_json(raw):
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return None
+    if isinstance(data, dict):
+        for key in ('songs', 'tracks', 'data', 'playlist', 'list', 'items'):
+            if isinstance(data.get(key), list):
+                data = data[key]
+                break
+        else:
+            data = [data]
+    if not isinstance(data, list):
+        return None
+    out = []
+    for it in data:
+        if isinstance(it, str):
+            t, a = _split_line(it)
+            out.append({'title': t, 'artist': a})
+        elif isinstance(it, dict):
+            title = it.get('name') or it.get('title') or it.get('song_name') or it.get('songName')
+            artist = it.get('artist') or it.get('author') or it.get('singer')
+            if not artist and isinstance(it.get('artists'), list):
+                artist = '/'.join(a.get('name', '') if isinstance(a, dict) else str(a)
+                                  for a in it['artists'])
+            if not artist and isinstance(it.get('ar'), list):
+                artist = '/'.join(a.get('name', '') for a in it['ar'] if isinstance(a, dict))
+            if isinstance(title, str) and title.strip():
+                out.append({'title': title.strip(),
+                            'artist': artist.strip() if isinstance(artist, str) else ''})
+    return out
+
+
+def parse_playlist_input(raw):
+    raw = (raw or '').strip()
+    if not raw:
+        raise ValueError('内容为空')
+
+    urls = URL_RE.findall(raw)
+    if urls:
+        for url in urls:
+            if ('music.163.com' in url or '163cn' in url
+                    or 'y.music.163.com' in url or '163cn.link' in url):
+                target, short_err = url, None
+                if '163cn' in url or not NETEASE_ID_RE.search(url):
+                    target, short_err = _follow_short(url)
+                    if not target:
+                        raise ValueError(
+                            '网易云分享短链打不开（%s）。可以改用歌单页面的完整地址，'
+                            '或把歌单内容直接粘贴进来。' % (short_err or '未知原因'))
+                m = NETEASE_ID_RE.search(target) or NETEASE_ID_RE.search(url)
+                if not m:
+                    raise ValueError('这个链接里没有歌单 ID：%s —— '
+                                     '若是「单曲」分享，请改成歌单页面地址。' % target[:90])
+                name, entries = _netease_from_id(m.group(1))
+                if not entries:
+                    raise ValueError('歌单读取失败：' +
+                                     (NETEASE_LAST_ERR or '歌单已删除或接口限流，稍后再试'))
+                return {'name': name, 'kind': 'netease', 'entries': entries}
+            if 'qishui' in url or 'douyin.com' in url:
+                try:
+                    name, entries = _soda_from_url(url)
+                except Exception as err:
+                    raise ValueError(f'汽水链接打开失败（{err}），请改粘贴文本')
+                if not entries:
+                    raise ValueError('这个汽水/抖音链接是前端渲染的，抓不到曲目。'
+                                     '请把歌单导出为文本，或从 App「分享文本」复制后粘贴进来')
+                return {'name': name, 'kind': 'soda', 'entries': entries}
+        raise ValueError('链接不是网易云或汽水歌单，请直接粘贴曲目文本')
+
+    # bare playlist id (用户有时只复制到数字)
+    if re.fullmatch(r'\d{6,14}', raw):
+        name, entries = _netease_from_id(raw)
+        if entries:
+            return {'name': name, 'kind': 'netease', 'entries': entries}
+
+    if raw[0] in '[{':
+        parsed = _parse_json(raw)
+        if parsed:
+            return {'name': '导入的歌单', 'kind': 'json', 'entries': parsed}
+
+    lines = [l for l in raw.splitlines() if l.strip()]
+    lines = [l for l in lines if not NOISE_RE.match(l.strip())]
+    if not lines:
+        raise ValueError('没有解析出任何曲目')
+
+    table = _parse_table(lines)
+    if table:
+        return {'name': '导入的歌单', 'kind': 'table', 'entries': table}
+
+    entries = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.lower() in HEADER_WORDS:
+            continue
+        title, artist = _split_line(stripped)
+        if title:
+            entries.append({'title': title, 'artist': artist})
+    return {'name': '导入的歌单', 'kind': 'text', 'entries': entries}
+
+
+# ---------- matching ----------
+def _score_entry(entry, song):
+    '''0..1 confidence that `song` is really the track the playlist entry asked for.'''
+    title = getattr(song, 'song_name', '') or ''
+    singers = getattr(song, 'singers', '') or ''
+    title_sim = max(_sim(entry['title'], title),
+                    _sim(entry['title'], str(title).split(' - ')[0]))
+
+    artist_sim = 0.0
+    if entry.get('artist'):
+        artist_sim = _sim(entry['artist'], singers)
+        for part in re.split(r'[/,&、,;；]', entry['artist']):
+            if part.strip():
+                artist_sim = max(artist_sim, _sim(part, singers))
+
+    if entry.get('artist'):
+        if artist_sim < 0.45:
+            # wrong singer: never accept it on title alone (that is how covers win)
+            score = title_sim * 0.55
+        else:
+            score = 0.58 * title_sim + 0.42 * artist_sim
+    else:
+        score = title_sim
+
+    # a version tag the user never asked for (remix / live / 伴奏 …) is a red flag.
+    # NOTE: check the raw text — _norm() strips bracketed text, which is exactly
+    # where "(Live)" / "(Remix版)" live.
+    asked_raw = str(entry['title']).lower()
+    title_raw = str(title).lower()
+    if not any(w in asked_raw for w in VERSION_WORDS):
+        if any(w in title_raw for w in VERSION_WORDS):
+            # still usable, but ranked below the plain recording and flagged in the UI
+            score *= 0.85
+
+    # duration is the cheapest way to tell the real recording from a cover
+    ms = entry.get('duration_ms')
+    if ms:
+        dur = _parse_dur(getattr(song, 'duration', ''))
+        if dur:
+            diff = abs(dur - ms / 1000.0)
+            if diff <= 3:
+                score += 0.12
+            elif diff <= 8:
+                score += 0.03
+            elif diff > 20:
+                score *= 0.75
+    return min(score, 1.12)
+
+
+def _match_entry(entry, sources, per_source_timeout=15.0):
+    '''Search each source in turn; stop as soon as a confident match appears.
+
+    Sources are tried in the order given: aggregators that work from an
+    overseas egress (JBSou) come first, mainland-direct sources (Migu…)
+    last — the latter are region-blocked for audio URLs here, so they
+    usually burn their whole timeout. 15s is a compromise: a slow but
+    working aggregator needs time to return its first parsed result.'''
+    '''Search each source in turn; stop as soon as a confident match appears.'''
+    key = (_norm(entry['title']), _norm(entry.get('artist', '')),
+           int(entry.get('duration_ms') or 0))
+    with CACHE_LOCK:
+        if key in MATCH_CACHE:
+            return MATCH_CACHE[key]
+
+    keyword = f"{entry['title']} {entry.get('artist', '')}".strip()
+    best, best_score = None, 0.0
+    for source in sources:
+        try:
+            client = MANAGER.client(source)
+            urls = client._constructsearchurls(keyword=keyword, rule={}, request_overrides={})
+        except Exception:
+            continue
+        if not urls:
+            continue
+        bucket = []
+        worker = threading.Thread(target=_safe_search,
+                                  args=(client, keyword, urls[0], bucket, _NullProgress()),
+                                  daemon=True)
+        worker.start()
+        start = time.time()
+        while time.time() - start < per_source_timeout:
+            for song in list(bucket):
+                score = _score_entry(entry, song)
+                if score > best_score:
+                    best_score, best = score, (song, source)
+            if best_score >= 0.95 or not worker.is_alive():
+                break
+            time.sleep(0.25)
+
+    if best_score >= 0.75:
+        with CACHE_LOCK:
+            MATCH_CACHE[key] = best
+        return best
+    return None
+
+
+def _resolve_stream(job):
+    '''Yield SSE messages, one `item` event per playlist entry, as they resolve.'''
+    entries = job['entries']
+    sources = job['sources']
+    total = len(entries)
+    matched = 0
+    by_index = {e['index']: e for e in entries}
+
+    yield 'event: start\ndata: ' + json.dumps({'total': total}, ensure_ascii=False) + '\n\n'
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    last_beat = time.time()
+    done_count = 0
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = {pool.submit(_match_entry, e, sources): e['index'] for e in entries}
+        pending = set(futures)
+        while pending:
+            # heartbeat so the UI never sits at "匹配中 0 / N" with no sign of
+            # life while a slow source is being worked through
+            for fut in list(pending):
+                if fut.done():
+                    pending.discard(fut)
+                    done_count += 1
+                    index = futures[fut]
+                    try:
+                        hit = fut.result()
+                    except Exception:
+                        hit = None
+                    if hit:
+                        song, source = hit
+                        token = REGISTRY.add(song, source)
+                        matched += 1
+                        payload = {'index': index, 'status': 'matched', 'matched': matched,
+                                   'total': total, 'track': _track_payload(song, token)}
+                        # flag results that are obviously a different version of the song
+                        asked_raw = str(by_index[index]['title']).lower()
+                        title_raw = str(getattr(song, 'song_name', '')).lower()
+                        approx = (not any(w in asked_raw for w in VERSION_WORDS) and
+                                  any(w in title_raw for w in VERSION_WORDS))
+                        payload['approx'] = approx
+                        payload['track']['approx'] = approx
+                    else:
+                        payload = {'index': index, 'status': 'miss', 'matched': matched, 'total': total}
+                    yield 'event: item\ndata: ' + json.dumps(payload, ensure_ascii=False) + '\n\n'
+                    last_beat = time.time()
+            if job.get('cancel'):
+                break
+            if pending and time.time() - last_beat > 5:
+                yield ('event: progress\ndata: ' +
+                       json.dumps({'matched': matched, 'total': total,
+                                   'done': done_count}, ensure_ascii=False) + '\n\n')
+                last_beat = time.time()
+            if pending:
+                time.sleep(0.2)
+
+    yield 'event: done\ndata: ' + json.dumps({'matched': matched, 'total': total},
+                                             ensure_ascii=False) + '\n\n'
+
+
+# ---------------------------------------------------------------------------
+# downloads: chunked, with live progress, using the musicdl-resolved URL
+# ---------------------------------------------------------------------------
+DOWNLOADS = {}
+DL_LOCK = threading.Lock()
+
+
+def _safe_name(name):
+    name = re.sub(r'[\\/:*?"<>|]', '_', name or 'track').strip()
+    return name[:120] or 'track'
+
+
+def run_download(download_id, token):
+    entry = REGISTRY.get(token)
+    if not entry:
+        _set_dl(download_id, status='error', message='曲目已过期，请重新搜索')
+        return
+    song = entry['song_info']
+    url = getattr(song, 'download_url', None)
+    if not isinstance(url, str) or not url.startswith('http'):
+        _set_dl(download_id, status='error', message='该曲目没有可用的下载地址')
+        return
+
+    source = entry['source']
+    sub = os.path.join(DOWNLOAD_DIR, SUPPORTED_SOURCES.get(source, {}).get('short', source))
+    os.makedirs(sub, exist_ok=True)
+    ext = (str(song.ext) or 'mp3').lstrip('.')
+    fname = f"{_safe_name(str(song.song_name))} - {_safe_name(str(song.singers))}.{ext}"
+    path = os.path.join(sub, fname)
+
+    try:
+        with _upstream_get(url, headers=entry['headers'], cookies=entry['cookies'],
+                           stream=True, timeout=(10, 30)) as resp:
+            resp.raise_for_status()
+            total = int(float(resp.headers.get('Content-Length', 0) or 0))
+            if total <= 0:
+                total = int(getattr(song, 'file_size_bytes', 0) or 0)
+            _set_dl(download_id, status='downloading', total=total, downloaded=0,
+                    name=fname, path=path)
+            done = 0
+            last = time.time()
+            last_bytes = 0
+            tmp = path + '.part'
+            with open(tmp, 'wb') as fp:
+                for chunk in resp.iter_content(chunk_size=256 * 1024):
+                    if not chunk:
+                        continue
+                    fp.write(chunk)
+                    done += len(chunk)
+                    now = time.time()
+                    if now - last >= 0.25:
+                        speed = (done - last_bytes) / (now - last)
+                        _set_dl(download_id, downloaded=done, total=total, speed=speed)
+                        last, last_bytes = now, done
+            os.replace(tmp, path)
+            _set_dl(download_id, status='done', downloaded=done,
+                    total=total or done, speed=0, name=fname, path=path)
+    except Exception as err:
+        _set_dl(download_id, status='error', message=str(err))
+
+
+def _set_dl(download_id, **fields):
+    with DL_LOCK:
+        rec = DOWNLOADS.setdefault(download_id, {})
+        rec.update(fields)
+        rec['updated'] = time.time()
+
+
+def _get_dl(download_id):
+    with DL_LOCK:
+        return dict(DOWNLOADS.get(download_id, {}))
+
+
+# ---------------------------------------------------------------------------
+# auth: HTTP Basic Auth + cookie session
+# iOS Safari does not reliably attach Basic Auth credentials to EventSource,
+# <audio> and <img> subresource requests, so after the first Basic-Auth
+# request the server also sets a session cookie; later requests (SSE streams,
+# audio proxy, covers) authenticate with that cookie instead. The cookie is
+# an HMAC of the username keyed by a hash of the AUTH_USERS list itself, so
+# it cannot be forged without knowing a valid password. Passwords are NOT
+# changed by this file: AUTH_USERS still comes from the environment.
+# ---------------------------------------------------------------------------
+def _auth_users():
+    users = {}
+    for pair in (os.environ.get('AUTH_USERS') or '').split(','):
+        if ':' in pair:
+            u, p = pair.split(':', 1)
+            if u:
+                users[u.strip()] = p
+    return users
+
+
+def _auth_secret():
+    return hashlib.sha256((os.environ.get('AUTH_USERS') or '').encode()).digest()
+
+
+def _cookie_for(username):
+    sig = hmac.new(_auth_secret(), username.encode(), hashlib.sha256).hexdigest()[:32]
+    return f'{username}.{sig}'
+
+
+def _cookie_user(cookie):
+    try:
+        username, sig = cookie.split('.', 1)
+    except ValueError:
+        return None
+    if not secrets.compare_digest(sig, _cookie_for(username).split('.', 1)[1]):
+        return None
+    return username if username in _auth_users() else None
+
+
+# ---------------------------------------------------------------------------
+# Flask app + routes
+# ---------------------------------------------------------------------------
+app = Flask(__name__, static_folder=None)
+requests.packages.urllib3.disable_warnings()
+
+
+@app.before_request
+def _require_auth():
+    # healthcheck runs on loopback without credentials
+    if request.remote_addr in ('127.0.0.1', '::1'):
+        return None
+    users = _auth_users()
+    if not users:
+        return None
+    auth = request.authorization
+    if auth and auth.type == 'basic' and auth.username in users and \
+            secrets.compare_digest(auth.password or '', users[auth.username]):
+        request._auth_user = auth.username
+        request._auth_via_basic = True
+        return None
+    cookie_user = _cookie_user(request.cookies.get('st_auth', ''))
+    if cookie_user:
+        request._auth_user = cookie_user
+        request._auth_via_basic = False
+        return None
+    return Response('Authentication required', 401,
+                    {'WWW-Authenticate': 'Basic realm="Soundtrack"'})
+
+
+@app.after_request
+def _issue_auth_cookie(resp):
+    # hand the browser a session cookie on its first Basic-Auth request, so
+    # EventSource / <audio> / <img> keep working without re-sending Basic Auth
+    if getattr(request, '_auth_via_basic', False) and request.remote_addr not in ('127.0.0.1', '::1'):
+        resp.set_cookie('st_auth', _cookie_for(request._auth_user),
+                        max_age=30 * 24 * 3600, httponly=True, samesite='Lax', path='/')
+    return resp
+
+
+@app.route('/')
+def index():
+    return send_from_directory(STATIC_DIR, 'index.html')
+
+
+@app.route('/static/<path:fname>')
+def static_files(fname):
+    return send_from_directory(STATIC_DIR, fname)
+
+
+@app.route('/api/sources')
+def api_sources():
+    return jsonify({
+        'groups': [{'id': gid, 'label': glabel} for gid, glabel in GROUPS],
+        'sources': [
+            {'id': sid, 'label': cfg['label'], 'short': cfg['short'],
+             'group': cfg['group'], 'site': cfg['site'], 'default': cfg['default']}
+            for sid, cfg in SUPPORTED_SOURCES.items()
+        ],
+        'unavailable': [
+            {'id': sid, 'label': cfg['label'], 'group': cfg['group'],
+             'site': cfg['site'], 'reason': cfg['reason']}
+            for sid, cfg in UNAVAILABLE_SOURCES.items()
+        ],
+    })
+
+
+@app.route('/api/search')
+def api_search():
+    keyword = (request.args.get('q') or '').strip()
+    raw_sources = (request.args.get('sources') or '').strip()
+    sources = [s for s in raw_sources.split(',') if s in SUPPORTED_SOURCES]
+    if not sources:
+        sources = [s for s in SOURCE_ORDER if SUPPORTED_SOURCES[s]['default']]
+    if not keyword:
+        return jsonify({'error': '请输入搜索关键词'}), 400
+
+    @stream_with_context
+    def generate():
+        yield 'retry: 10000\n\n'
+        for msg in search_stream(keyword, sources):
+            yield msg
+
+    return Response(generate(), mimetype='text/event-stream',
+                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
+
+@app.route('/api/playlist/import', methods=['POST'])
+def api_playlist_import():
+    data = request.get_json(silent=True) or {}
+    raw = data.get('text') or ''
+    try:
+        parsed = parse_playlist_input(raw)
+    except ValueError as err:
+        return jsonify({'error': str(err)}), 400
+    except Exception as err:
+        return jsonify({'error': f'解析失败：{err}'}), 400
+
+    entries = [e for e in parsed['entries'] if (e.get('title') or '').strip()]
+    if not entries:
+        return jsonify({'error': '没有解析出任何曲目，请检查格式（每行一首：歌名 - 歌手）'}), 400
+
+    warnings = []
+    limit = data.get('limit') or 0
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 0
+    if 0 < limit < len(entries):
+        entries = entries[:limit]
+        warnings.append(f'按设置只导入前 {limit} 首')
+    cap = 300
+    if len(entries) > cap:
+        entries = entries[:cap]
+        warnings.append(f'列表超过 {cap} 首，只导入前 {cap} 首')
+
+    wanted = data.get('sources') or []
+    sources = [s for s in wanted if s in SUPPORTED_SOURCES][:4]
+    if not sources:
+        # JBSou first: it is the aggregator that actually returns playable
+        # audio from this server's overseas egress (verified 2026-12-08);
+        # Migu/QQ/Kugou direct audio is region-blocked here (see README).
+        sources = ['JBSouMusicClient', 'MiguMusicClient', 'BodianMusicClient', 'TuneHubMusicClient']
+        sources = [s for s in sources if s in SUPPORTED_SOURCES]
+
+    job_id = uuid.uuid4().hex[:12]
+    job = {
+        'id': job_id,
+        'name': parsed['name'],
+        'kind': parsed['kind'],
+        'entries': [{'index': i, 'title': e['title'], 'artist': e.get('artist', ''),
+                     'duration_ms': int(e.get('duration_ms') or 0)}
+                    for i, e in enumerate(entries)],
+        'sources': sources,
+        'cancel': False,
+        'created': time.time(),
+    }
+    with PL_LOCK:
+        # keep the registry small: drop jobs older than an hour
+        stale = [k for k, v in PLAYLISTS.items() if time.time() - v['created'] > 3600]
+        for k in stale:
+            PLAYLISTS.pop(k, None)
+        PLAYLISTS[job_id] = job
+
+    return jsonify({
+        'job_id': job_id,
+        'name': job['name'],
+        'kind': job['kind'],
+        'sources': sources,
+        'entries': job['entries'],
+        'total': len(job['entries']),
+        'warnings': warnings,
+    })
+
+
+@app.route('/api/playlist/<job_id>/stream')
+def api_playlist_stream(job_id):
+    job = PLAYLISTS.get(job_id)
+    if not job:
+        return 'playlist job expired', 404
+
+    @stream_with_context
+    def generate():
+        yield 'retry: 10000\n\n'
+        for msg in _resolve_stream(job):
+            yield msg
+
+    return Response(generate(), mimetype='text/event-stream',
+                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
+
+@app.route('/api/playlist/<job_id>/cancel', methods=['POST'])
+def api_playlist_cancel(job_id):
+    job = PLAYLISTS.get(job_id)
+    if job:
+        job['cancel'] = True
+    return jsonify({'ok': True})
+
+
+def _upstream_get(url, headers=None, cookies=None, stream=False, timeout=(10, 30)):
+    '''Upstream fetch with a Chrome TLS fingerprint first, plain requests
+    as fallback. Upstream audio/CDN hosts drop plain-requests fingerprints
+    the same way music.163.com does.'''
+    headers = dict(headers or {})
+    last_err = None
+    if _cc_requests is not None:
+        try:
+            return _cc_requests.get(url, headers=headers, cookies=cookies,
+                                    stream=stream, timeout=timeout,
+                                    impersonate=_CC_IMPERSONATE)
+        except Exception as err:
+            last_err = err
+    try:
+        return requests.get(url, headers=headers, cookies=cookies,
+                            stream=stream, timeout=timeout, verify=False)
+    except Exception as err:
+        raise last_err if last_err is not None else err
+
+
+@app.route('/api/stream/<token>')
+def api_stream(token):
+    '''Proxy the upstream audio with Range support so <audio> can seek.'''
+    entry = REGISTRY.get(token)
+    if not entry:
+        return 'expired', 404
+    song = entry['song_info']
+    url = getattr(song, 'download_url', None)
+    if not isinstance(url, str) or not url.startswith('http'):
+        return 'no audio url', 404
+
+    upstream_headers = dict(entry['headers'])
+    range_header = request.headers.get('Range')
+    if range_header:
+        upstream_headers['Range'] = range_header
+
+    try:
+        up = _upstream_get(url, headers=upstream_headers, cookies=entry['cookies'],
+                           stream=True, timeout=(10, 30))
+    except Exception as err:
+        return f'upstream error: {err}', 502
+
+    ext = (str(song.ext) or 'mp3').lstrip('.').lower()
+    resp_headers = {
+        'Content-Type': RESULT_EXT_TO_MIME.get(ext, 'application/octet-stream'),
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-cache',
+        # <audio crossorigin="anonymous"> needs a CORS header to load at all
+        'Access-Control-Allow-Origin': '*',
+    }
+    for h in ('Content-Length', 'Content-Range'):
+        if h in up.headers:
+            resp_headers[h] = up.headers[h]
+
+    def generate():
+        try:
+            for chunk in up.iter_content(chunk_size=64 * 1024):
+                if chunk:
+                    yield chunk
+        finally:
+            up.close()
+
+    return Response(stream_with_context(generate()), status=up.status_code,
+                    headers=resp_headers)
+
+
+@app.route('/api/cover/<token>')
+def api_cover(token):
+    '''Proxy cover art (some hosts block hotlinking / need referer).'''
+    entry = REGISTRY.get(token)
+    if not entry:
+        return '', 404
+    url = getattr(entry['song_info'], 'cover_url', None)
+    if not isinstance(url, str) or not url.startswith('http'):
+        return '', 404
+    try:
+        up = _upstream_get(url, headers={'User-Agent': entry['headers'].get('User-Agent', 'Mozilla/5.0')},
+                           timeout=(10, 20))
+        return Response(up.content, status=up.status_code,
+                        headers={'Content-Type': up.headers.get('Content-Type', 'image/jpeg'),
+                                 'Cache-Control': 'public, max-age=86400',
+                                 'Access-Control-Allow-Origin': '*'})
+    except Exception:
+        return '', 502
+
+
+@app.route('/api/lyric/<token>')
+def api_lyric(token):
+    entry = REGISTRY.get(token)
+    if not entry:
+        return jsonify({'lyric': ''})
+    return jsonify({'lyric': getattr(entry['song_info'], 'lyric', '') or ''})
+
+
+@app.route('/api/download', methods=['POST'])
+def api_download():
+    data = request.get_json(force=True, silent=True) or {}
+    token = data.get('token')
+    entry = REGISTRY.get(token)
+    if not entry:
+        return jsonify({'error': '曲目已过期，请重新搜索'}), 404
+    download_id = uuid.uuid4().hex[:16]
+    _set_dl(download_id, status='starting', downloaded=0, total=0,
+            name=str(entry['song_info'].song_name))
+    threading.Thread(target=run_download, args=(download_id, token), daemon=True).start()
+    return jsonify({'download_id': download_id})
+
+
+@app.route('/api/download/<download_id>/progress')
+def api_download_progress(download_id):
+    @stream_with_context
+    def generate():
+        yield 'retry: 10000\n\n'
+        while True:
+            rec = _get_dl(download_id)
+            if not rec:
+                yield 'event: error\ndata: {"message":"unknown download"}\n\n'
+                return
+            yield f'event: progress\ndata: {json.dumps(rec, ensure_ascii=False)}\n\n'
+            if rec.get('status') in ('done', 'error'):
+                return
+            time.sleep(0.3)
+
+    return Response(generate(), mimetype='text/event-stream',
+                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
+
+@app.route('/api/file/<download_id>')
+def api_file(download_id):
+    rec = _get_dl(download_id)
+    if not rec or rec.get('status') != 'done' or not rec.get('path'):
+        return 'not ready', 404
+    path = rec['path']
+    return send_from_directory(os.path.dirname(path), os.path.basename(path), as_attachment=True)
+
+
+if __name__ == '__main__':
+    port = int(os.environ.get('PORT', 5000))
+    # Docker containers must listen on 0.0.0.0; local users can set HOST=127.0.0.1.
+    host = os.environ.get('HOST', '0.0.0.0')
+    print(f'\n  🎵  Music player running at  http://{host}:{port}\n')
+    app.run(host=host, port=port, threaded=True, debug=False)

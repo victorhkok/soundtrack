@@ -1,0 +1,10 @@
+venv/
+__pycache__/
+*.pyc
+*.pyo
+downloads/
+tools/
+README*.md
+.env
+.git/
+.gitignore
