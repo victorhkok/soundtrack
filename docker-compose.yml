@@ -12,6 +12,9 @@ services:
       DOWNLOAD_DIR: /app/downloads
       DATA_DIR: /app/data
       TZ: Asia/Shanghai
+      # 鉴权账号来自项目目录的 .env（AUTH_USERS=test01:…,test02:…,test03:…），
+      # .env 只在服务器上、不进 Git、不随部署覆盖；这里只写引用，不写密码
+      AUTH_USERS: ${AUTH_USERS:-}
     volumes:
       # 左边是宿主机目录，右边是容器内下载目录；删容器不会丢歌
       - ./downloads:/app/downloads
