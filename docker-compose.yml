@@ -11,6 +11,7 @@ services:
       PORT: ${PORT:-5000}
       DOWNLOAD_DIR: /app/downloads
       DATA_DIR: /app/data
+      CACHE_DIR: /app/cache
       TZ: Asia/Shanghai
       # 鉴权账号来自项目目录的 .env（AUTH_USERS=test01:…,test02:…,test03:…），
       # .env 只在服务器上、不进 Git、不随部署覆盖；这里只写引用，不写密码
@@ -20,3 +21,5 @@ services:
       - ./downloads:/app/downloads
       # 本地离线库（SQLite）：匹配成功 / 播放过的歌都在这里，删容器、重建镜像都不会丢
       - ./data:/app/data
+      # 播放缓存：听过的歌存 24 小时、最多 5G，超了按最久没听的覆盖；删容器、重建镜像都不会丢
+      - ./cache:/app/cache

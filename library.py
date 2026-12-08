@@ -102,6 +102,19 @@ def init_db():
         )''')
         _DB.execute('CREATE INDEX IF NOT EXISTS idx_playlists_user '
                     'ON playlists(user, updated_at DESC)')
+        # play cache (v3.8): one audio file per played track, keyed by the
+        # library track id. cached_at drives the 24h TTL; last_used drives
+        # LRU eviction when the cache grows past the 5 GiB cap.
+        _DB.execute('''CREATE TABLE IF NOT EXISTS cache (
+            track_id INTEGER PRIMARY KEY,
+            filename TEXT NOT NULL,
+            bytes INTEGER NOT NULL DEFAULT 0,
+            ext TEXT NOT NULL DEFAULT 'mp3',
+            cached_at REAL NOT NULL,
+            last_used REAL NOT NULL
+        )''')
+        _DB.execute('CREATE INDEX IF NOT EXISTS idx_cache_used '
+                    'ON cache(last_used ASC)')
         _DB.commit()
         return _DB
 
@@ -399,6 +412,85 @@ def delete_playlist(user, playlist_id):
                          (int(playlist_id), user or ''))
         db.commit()
         return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# play cache (v3.8): played audio kept on disk, 24h TTL, 5 GiB cap
+# ---------------------------------------------------------------------------
+def cache_get(track_id):
+    with _LOCK:
+        db = _db()
+        cur = db.execute('SELECT * FROM cache WHERE track_id=?',
+                         (int(track_id),))
+        row = cur.fetchone()
+        return dict(zip([c[0] for c in cur.description], row)) if row else None
+
+
+def cache_put(track_id, filename, size, ext):
+    now = time.time()
+    with _LOCK:
+        db = _db()
+        db.execute('''INSERT INTO cache
+            (track_id, filename, bytes, ext, cached_at, last_used)
+            VALUES (?,?,?,?,?,?)
+            ON CONFLICT(track_id) DO UPDATE SET
+            filename=excluded.filename, bytes=excluded.bytes,
+            ext=excluded.ext, cached_at=excluded.cached_at,
+            last_used=excluded.last_used''',
+            (int(track_id), filename, int(size or 0),
+             (ext or 'mp3').lstrip('.').lower(), now, now))
+        db.commit()
+
+
+def cache_touch(track_id):
+    with _LOCK:
+        db = _db()
+        db.execute('UPDATE cache SET last_used=? WHERE track_id=?',
+                   (time.time(), int(track_id)))
+        db.commit()
+
+
+def cache_delete(track_id):
+    with _LOCK:
+        db = _db()
+        db.execute('DELETE FROM cache WHERE track_id=?', (int(track_id),))
+        db.commit()
+
+
+def cache_total_bytes():
+    with _LOCK:
+        db = _db()
+        row = db.execute('SELECT COALESCE(SUM(bytes), 0) FROM cache').fetchone()
+        return int(row[0] or 0)
+
+
+def cache_oldest(limit=1):
+    with _LOCK:
+        db = _db()
+        cur = db.execute('SELECT * FROM cache ORDER BY last_used ASC LIMIT ?',
+                         (int(limit),))
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def cache_expired(cutoff):
+    with _LOCK:
+        db = _db()
+        cur = db.execute('SELECT * FROM cache WHERE cached_at < ?',
+                         (float(cutoff),))
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def cache_list():
+    with _LOCK:
+        db = _db()
+        cur = db.execute('''SELECT c.track_id, c.filename, c.bytes, c.ext,
+            c.cached_at, c.last_used, t.title, t.artist
+            FROM cache c LEFT JOIN tracks t ON t.id = c.track_id
+            ORDER BY c.last_used DESC''')
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
 def rebuild_song(row):

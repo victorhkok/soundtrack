@@ -31,7 +31,7 @@ RUN python -m pip install --no-deps -e ./repo
 COPY app.py ./
 COPY library.py ./
 COPY static/ ./static/
-RUN mkdir -p /app/downloads /app/data
+RUN mkdir -p /app/downloads /app/data /app/cache
 
 EXPOSE 5000
 

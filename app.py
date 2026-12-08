@@ -27,7 +27,7 @@ import hmac
 import secrets
 import requests
 from urllib.parse import unquote
-from flask import Flask, request, Response, jsonify, send_from_directory, stream_with_context
+from flask import Flask, request, Response, jsonify, send_file, send_from_directory, stream_with_context
 
 try:
     from curl_cffi import requests as _cc_requests
@@ -90,6 +90,13 @@ STATIC_DIR = os.path.join(HERE, 'static')
 # Linux / Docker: point this at a mounted volume to persist downloads.
 DOWNLOAD_DIR = os.environ.get('DOWNLOAD_DIR') or os.path.join(HERE, 'downloads')
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+# play cache (v3.8): played audio is kept on disk for 24h, 5 GiB cap,
+# least-recently-played evicted first. The ./cache bind mount in
+# docker-compose.yml makes it survive container rebuilds.
+CACHE_DIR = os.environ.get('CACHE_DIR') or os.path.join(HERE, 'cache')
+os.makedirs(CACHE_DIR, exist_ok=True)
+CACHE_TTL_SECONDS = 24 * 3600
+CACHE_MAX_BYTES = 5 * 1024 ** 3
 
 # All 57 clients musicdl registers, minus the ones that cannot run without extra
 # credentials (they raise on __init__, so they must never be built blindly).
@@ -1566,9 +1573,142 @@ def _upstream_get(url, headers=None, cookies=None, stream=False, timeout=(10, 30
         raise last_err if last_err is not None else err
 
 
+_CACHE_DOWNLOADING = set()
+_CACHE_DL_LOCK = threading.Lock()
+_CACHE_PRUNE_LAST = [0.0]
+
+
+def _cache_path(track_id, ext):
+    return os.path.join(CACHE_DIR, f'{int(track_id)}.{(ext or "mp3").lstrip(".").lower()}')
+
+
+def _cache_lookup(track_id):
+    '''Fresh cached file path for a track, or None. Verifies the file
+    actually exists; a stale row whose file is gone is cleaned up.'''
+    try:
+        row = _library.cache_get(track_id)
+    except Exception:
+        return None
+    if not row:
+        return None
+    if time.time() - float(row['cached_at'] or 0) > CACHE_TTL_SECONDS:
+        return None
+    path = os.path.join(CACHE_DIR, row['filename'])
+    if not os.path.exists(path):
+        try:
+            _library.cache_delete(track_id)
+        except Exception:
+            pass
+        return None
+    return path
+
+
+def _cache_remove(row):
+    try:
+        _library.cache_delete(row['track_id'])
+    except Exception:
+        pass
+    try:
+        p = os.path.join(CACHE_DIR, row['filename'])
+        if os.path.exists(p):
+            os.remove(p)
+    except Exception:
+        pass
+
+
+def _cache_prune():
+    '''Drop entries older than 24h, then the least-recently-played ones
+    while the cache is over 5 GiB. Throttled to once a minute on the
+    stream path; a completed download forces a run.'''
+    now = time.time()
+    if now - _CACHE_PRUNE_LAST[0] < 60:
+        return
+    _CACHE_PRUNE_LAST[0] = now
+    try:
+        for row in _library.cache_expired(now - CACHE_TTL_SECONDS):
+            _cache_remove(row)
+        while _library.cache_total_bytes() > CACHE_MAX_BYTES:
+            oldest = _library.cache_oldest(1)
+            if not oldest:
+                break
+            _cache_remove(oldest[0])
+    except Exception:
+        traceback.print_exc()
+
+
+def _cache_download(track_id, url, headers, cookies, ext):
+    '''Background: fetch the whole audio file once and store it. The temp
+    file is renamed only on success, so a partial download is never
+    served; a failed download simply leaves the track uncached and the
+    next play retries it.'''
+    with _CACHE_DL_LOCK:
+        if track_id in _CACHE_DOWNLOADING:
+            return
+        _CACHE_DOWNLOADING.add(track_id)
+    tmp = os.path.join(CACHE_DIR, f'.{int(track_id)}.tmp')
+    try:
+        if _cache_lookup(track_id):
+            return
+        up = _upstream_get(url, headers=headers, cookies=cookies,
+                           stream=True, timeout=(10, 60))
+        length = int(up.headers.get('Content-Length') or 0)
+        if length > 200 * 1024 * 1024:
+            up.close()
+            return
+        size = 0
+        try:
+            with open(tmp, 'wb') as fh:
+                for chunk in up.iter_content(chunk_size=256 * 1024):
+                    if chunk:
+                        fh.write(chunk)
+                        size += len(chunk)
+                        if size > 200 * 1024 * 1024:
+                            raise ValueError('audio too large to cache')
+        finally:
+            up.close()
+        if size < 1024:
+            return
+        final = _cache_path(track_id, ext)
+        os.replace(tmp, final)
+        _library.cache_put(track_id, os.path.basename(final), size, ext)
+        _CACHE_PRUNE_LAST[0] = 0.0
+        _cache_prune()
+    except Exception:
+        traceback.print_exc()
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        with _CACHE_DL_LOCK:
+            _CACHE_DOWNLOADING.discard(track_id)
+
+
+@app.route('/api/cache')
+def api_cache():
+    '''Cache status: size, cap, TTL and the cached songs.'''
+    try:
+        rows = _library.cache_list()
+    except Exception:
+        rows = []
+    total = sum(int(r.get('bytes') or 0) for r in rows)
+    return jsonify({
+        'ttl_hours': 24,
+        'max_bytes': CACHE_MAX_BYTES,
+        'total_bytes': total,
+        'count': len(rows),
+        'items': rows,
+    })
+
+
 @app.route('/api/stream/<token>')
 def api_stream(token):
-    '''Proxy the upstream audio with Range support so <audio> can seek.'''
+    '''Proxy the upstream audio with Range support so <audio> can seek.
+
+    Played songs are cached on the server for 24h (5 GiB cap, oldest
+    evicted first); a replay is served from the cache instead of the
+    upstream, so a dead or expired upstream link cannot stop it.'''
     entry = REGISTRY.get(token)
     if not entry:
         return 'expired', 404
@@ -1576,12 +1716,40 @@ def api_stream(token):
     url = getattr(song, 'download_url', None)
     if not isinstance(url, str) or not url.startswith('http'):
         return 'no audio url', 404
-    if not request.headers.get('Range'):
-        # a track that actually plays counts as successfully resolved
-        try:
-            _library.save_track(song, entry.get('source'))
-        except Exception:
-            pass
+    ext = (str(song.ext) or 'mp3').lstrip('.').lower()
+    # the library id is the cache key: a track that actually plays is
+    # saved on its first (no-Range) request, so later Range requests
+    # find it too
+    track_id = None
+    try:
+        if not request.headers.get('Range'):
+            track_id = _library.save_track(song, entry.get('source'))
+        else:
+            row = _library.find_track(getattr(song, 'song_name', '') or '',
+                                      getattr(song, 'singers', '') or '', 0)
+            track_id = row['id'] if row else None
+    except Exception:
+        track_id = None
+    if track_id:
+        cached = _cache_lookup(track_id)
+        if cached:
+            try:
+                _library.cache_touch(track_id)
+            except Exception:
+                pass
+            _cache_prune()
+            resp = send_file(cached,
+                             mimetype=RESULT_EXT_TO_MIME.get(ext, 'application/octet-stream'),
+                             conditional=True)
+            resp.headers['Cache-Control'] = 'no-cache'
+            resp.headers['Access-Control-Allow-Origin'] = '*'
+            return resp
+        # no cache yet: start a background download on the first request
+        # of a play; this playback still proxies the upstream
+        if not request.headers.get('Range'):
+            threading.Thread(target=_cache_download,
+                             args=(track_id, url, dict(entry['headers']),
+                                   entry['cookies'], ext), daemon=True).start()
 
     upstream_headers = dict(entry['headers'])
     range_header = request.headers.get('Range')
