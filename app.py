@@ -15,6 +15,7 @@ Author:
 import os
 import re
 import time
+import traceback
 import uuid
 import json
 import queue
@@ -34,6 +35,9 @@ except Exception:  # pragma: no cover - curl_cffi is in requirements.txt
     _cc_requests = None
 
 from musicdl import musicdl
+
+import library as _library
+_library.init_db()
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -848,20 +852,37 @@ def _score_entry(entry, song):
     return min(score, 1.12)
 
 
-def _match_entry(entry, sources, per_source_timeout=15.0):
+def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
+                 use_library=True):
     '''Search each source in turn; stop as soon as a confident match appears.
 
     Sources are tried in the order given: aggregators that work from an
     overseas egress (JBSou) come first, mainland-direct sources (Migu…)
     last — the latter are region-blocked for audio URLs here, so they
     usually burn their whole timeout. 15s is a compromise: a slow but
-    working aggregator needs time to return its first parsed result.'''
+    working aggregator needs time to return its first parsed result.
+
+    The local library is checked first: a track matched before (or played
+    before) comes back without any network search, so a re-import or a
+    reconnect after a dropped stream replays the matched songs instantly.
+    Successful matches are saved to the library.'''
     '''Search each source in turn; stop as soon as a confident match appears.'''
     key = (_norm(entry['title']), _norm(entry.get('artist', '')),
            int(entry.get('duration_ms') or 0))
     with CACHE_LOCK:
         if key in MATCH_CACHE:
             return MATCH_CACHE[key]
+
+    if use_library:
+        try:
+            row = _library.find_track(entry['title'], entry.get('artist', ''),
+                                      int(entry.get('duration_ms') or 0))
+            if row:
+                song = _library.rebuild_song(row)
+                if song is not None and getattr(song, 'download_url', None):
+                    return (song, row['source'] or sources[0])
+        except Exception:
+            pass
 
     keyword = f"{entry['title']} {entry.get('artist', '')}".strip()
     best, best_score = None, 0.0
@@ -891,6 +912,10 @@ def _match_entry(entry, sources, per_source_timeout=15.0):
     if best_score >= 0.75:
         with CACHE_LOCK:
             MATCH_CACHE[key] = best
+        try:
+            _library.save_track(best[0], best[1], playlist=playlist)
+        except Exception:
+            traceback.print_exc()
         return best
     return None
 
@@ -909,7 +934,7 @@ def _resolve_stream(job):
     last_beat = time.time()
     done_count = 0
     with ThreadPoolExecutor(max_workers=6) as pool:
-        futures = {pool.submit(_match_entry, e, sources): e['index'] for e in entries}
+        futures = {pool.submit(_match_entry, e, sources, playlist=job.get('name')): e['index'] for e in entries}
         pending = set(futures)
         while pending:
             # heartbeat so the UI never sits at "匹配中 0 / N" with no sign of
@@ -1204,8 +1229,10 @@ def api_playlist_import():
         'created': time.time(),
     }
     with PL_LOCK:
-        # keep the registry small: drop jobs older than an hour
-        stale = [k for k, v in PLAYLISTS.items() if time.time() - v['created'] > 3600]
+        # keep the registry small: drop jobs older than six hours
+        # (a big playlist plus interruptions can span hours; matched songs
+        # are safe in the library either way)
+        stale = [k for k, v in PLAYLISTS.items() if time.time() - v['created'] > 6 * 3600]
         for k in stale:
             PLAYLISTS.pop(k, None)
         PLAYLISTS[job_id] = job
@@ -1245,6 +1272,100 @@ def api_playlist_cancel(job_id):
     return jsonify({'ok': True})
 
 
+# ---------------------------------------------------------------------------
+# local offline library: matched / played tracks, persisted in SQLite
+# ---------------------------------------------------------------------------
+@app.route('/api/library')
+def api_library():
+    q = (request.args.get('q') or '').strip()
+    try:
+        limit = max(1, min(500, int(request.args.get('limit') or 200)))
+    except ValueError:
+        limit = 200
+    try:
+        offset = max(0, int(request.args.get('offset') or 0))
+    except ValueError:
+        offset = 0
+    data = _library.list_tracks(q or None, limit=limit, offset=offset)
+    for t in data['tracks']:
+        t['source_label'] = SUPPORTED_SOURCES.get(t['source'], {}).get(
+            'label', t['source'])
+    return jsonify(data)
+
+
+@app.route('/api/library/<int:track_id>/cover')
+def api_library_cover(track_id):
+    row = _library.get_track(track_id)
+    url = (row or {}).get('cover_url')
+    if not url or not str(url).startswith('http'):
+        return '', 404
+    try:
+        up = _upstream_get(url, headers={'User-Agent': BROWSER_UA},
+                           timeout=(10, 20))
+        return Response(up.content, status=up.status_code,
+                        headers={'Content-Type': up.headers.get(
+                            'Content-Type', 'image/jpeg'),
+                            'Cache-Control': 'public, max-age=86400',
+                            'Access-Control-Allow-Origin': '*'})
+    except Exception:
+        return '', 502
+
+
+def _library_play_song(row):
+    '''Return (song, source) for a library row, re-resolving the audio URL
+    once if the stored one is dead.'''
+    song = _library.rebuild_song(row)
+    if song is None:
+        return None, None
+    source = row['source']
+    url = getattr(song, 'download_url', None)
+    alive = False
+    if isinstance(url, str) and url.startswith('http'):
+        try:
+            probe = _upstream_get(url, headers={'Range': 'bytes=0-0'},
+                                  stream=True, timeout=(8, 10))
+            alive = probe.status_code in (200, 206)
+            probe.close()
+        except Exception:
+            alive = False
+    if not alive:
+        fresh = _match_entry(
+            {'title': row['title'], 'artist': row['artist'],
+             'duration_ms': row['duration_ms']},
+            [source] + [s for s in SUPPORTED_SOURCES if s != source],
+            playlist=row.get('playlist'), use_library=False)
+        if fresh:
+            song, source = fresh
+            try:
+                _library.save_track(song, source, playlist=row.get('playlist'))
+            except Exception:
+                pass
+    return song, source
+
+
+@app.route('/api/library/<int:track_id>/play', methods=['POST'])
+def api_library_play(track_id):
+    row = _library.get_track(track_id)
+    if not row:
+        return jsonify({'error': '本地库中没有这首歌'}), 404
+    song, source = _library_play_song(row)
+    if song is None:
+        return jsonify({'error': '无法解析这首歌，请重新匹配'}), 502
+    token = REGISTRY.add(song, source)
+    try:
+        _library.touch_played(track_id)
+    except Exception:
+        pass
+    return jsonify({'token': token, 'track': _track_payload(song, token)})
+
+
+@app.route('/api/library/<int:track_id>', methods=['DELETE'])
+def api_library_delete(track_id):
+    if _library.delete_track(track_id):
+        return jsonify({'ok': True})
+    return jsonify({'error': 'not found'}), 404
+
+
 def _upstream_get(url, headers=None, cookies=None, stream=False, timeout=(10, 30)):
     '''Upstream fetch with a Chrome TLS fingerprint first, plain requests
     as fallback. Upstream audio/CDN hosts drop plain-requests fingerprints
@@ -1275,6 +1396,12 @@ def api_stream(token):
     url = getattr(song, 'download_url', None)
     if not isinstance(url, str) or not url.startswith('http'):
         return 'no audio url', 404
+    if not request.headers.get('Range'):
+        # a track that actually plays counts as successfully resolved
+        try:
+            _library.save_track(song, entry.get('source'))
+        except Exception:
+            pass
 
     upstream_headers = dict(entry['headers'])
     range_header = request.headers.get('Range')

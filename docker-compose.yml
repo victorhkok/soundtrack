@@ -10,7 +10,10 @@ services:
       HOST: 0.0.0.0
       PORT: ${PORT:-5000}
       DOWNLOAD_DIR: /app/downloads
+      DATA_DIR: /app/data
       TZ: Asia/Shanghai
     volumes:
       # 左边是宿主机目录，右边是容器内下载目录；删容器不会丢歌
       - ./downloads:/app/downloads
+      # 本地离线库（SQLite）：匹配成功 / 播放过的歌都在这里，删容器、重建镜像都不会丢
+      - ./data:/app/data

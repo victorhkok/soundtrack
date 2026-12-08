@@ -218,6 +218,7 @@ function runSearch() {
   if (!q) return;
   if (searchES) { searchES.close(); searchES = null; }
   closeSrcMore();
+  hideLibrary();
   exitPlaylist();
 
   tracks.clear(); queue = [];
@@ -695,6 +696,7 @@ $('#importGo').onclick = async () => {
 
 function startPlaylist(data) {
   exitPlaylist();
+  hideLibrary();
   closeSrcMore();
   if (searchES) { searchES.close(); searchES = null; }
 
@@ -712,7 +714,8 @@ function startPlaylist(data) {
   $('#plStop').disabled = false;
 
   pl = { jobId: data.job_id, total: data.total, matched: 0,
-         rows: new Array(data.total), order: new Array(data.total), es: null };
+         rows: new Array(data.total), order: new Array(data.total), es: null,
+         finished: false, cancelled: false };
 
   data.entries.forEach((e) => {
     const li = document.createElement('li');
@@ -735,7 +738,31 @@ function startPlaylist(data) {
 
   if (data.warnings && data.warnings.length) toast(data.warnings.join('；'));
 
-  const es = openSSE(`/api/playlist/${data.job_id}/stream`, {
+  connectMatchStream(0);
+}
+
+/* open (or re-open) the match stream for the current playlist.
+   A dropped stream (proxy timeout, iOS backgrounding the tab) is retried
+   3 times; the server replays library hits instantly, so songs matched
+   before the drop come back in seconds. After that, a 继续匹配 button
+   lets the user resume manually. */
+function connectMatchStream(attempt) {
+  if (!pl || pl.finished || pl.cancelled) return;
+  const jobId = pl.jobId;
+  const drop = () => {
+    if (!(pl && pl.es === es)) return;
+    es.close(); pl.es = null;
+    if (pl.finished || pl.cancelled) return;
+    if (attempt < 3) {
+      $('#plStat').textContent = `匹配中 ${pl.matched} / ${pl.total}（连接中断，正在重连…）`;
+      setTimeout(() => { if (pl && !pl.finished && !pl.cancelled) connectMatchStream(attempt + 1); }, 2000 * (attempt + 1));
+    } else {
+      $('#plStat').textContent = `匹配中 ${pl.matched} / ${pl.total}（连接中断）`;
+      $('#plResume').hidden = false;
+      toast('匹配连接中断，已匹配的歌已入库，点「继续匹配」可接着跑');
+    }
+  };
+  const es = openSSE(`/api/playlist/${jobId}/stream`, {
     item(d) {
       const li = pl && pl.rows[d.index];
       if (!li) return;
@@ -759,26 +786,28 @@ function startPlaylist(data) {
     },
     done(d) {
       es.close();
-      if (pl) pl.es = null;
+      if (pl) { pl.es = null; pl.finished = true; }
+      $('#plResume').hidden = true;
       $('#plStop').disabled = true;
       $('#plStat').textContent = `已匹配 ${d.matched} / ${d.total}`;
       toast(d.matched ? `歌单就绪：${d.matched}/${d.total} 首可播放`
                       : '没有匹配到可播放曲目，换几个音源再试');
     },
-    onerror() {
-      if (pl && pl.es === es) { es.close(); pl.es = null; $('#plStat').textContent += '（连接中断）'; }
-    },
+    onerror() { drop(); },
+    eof() { drop(); },
   });
   pl.es = es;
 }
 
 function exitPlaylist() {
   if (pl) {
+    pl.cancelled = true;
     if (pl.es) pl.es.close();
     try { fetch(`/api/playlist/${pl.jobId}/cancel`, { method: 'POST' }); } catch { /* ignore */ }
   }
   pl = null;
   $('#plBar').hidden = true;
+  $('#plResume').hidden = true;
   $('#plStop').disabled = false;
 }
 
@@ -792,12 +821,142 @@ $('#plPlayAll').onclick = () => {
 
 $('#plStop').onclick = () => {
   if (!pl) return;
+  pl.cancelled = true;
+  $('#plResume').hidden = true;
   if (pl.es) { pl.es.close(); pl.es = null; }
   fetch(`/api/playlist/${pl.jobId}/cancel`, { method: 'POST' }).catch(() => {});
   $('#plStop').disabled = true;
   $('#plStat').textContent = `已停止（${pl.matched}/${pl.total}）`;
 };
 
+$('#plResume').onclick = () => {
+  if (!pl) return;
+  $('#plResume').hidden = true;
+  connectMatchStream(0);
+};
+
 $('#plClose').onclick = () => exitPlaylist();
 
 loadSources();
+
+/* ------------------------------------------------------------------ */
+/* local offline library                                               */
+/* ------------------------------------------------------------------ */
+let libMode = false;
+let libRows = [];
+let libTotal = 0;
+const libTokens = new Map(); // library id -> fresh play token
+
+async function ensureLibToken(id) {
+  if (libTokens.has(id)) return libTokens.get(id);
+  const res = await fetch(`/api/library/${id}/play`, { method: 'POST' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { toast(data.error || '播放失败'); return null; }
+  tracks.set(data.token, data.track);
+  libTokens.set(id, data.token);
+  return data.token;
+}
+
+function libRowInner(t) {
+  const cover = `<img src="/api/library/${t.libId}/cover" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="ph" style="display:none">♪</span>`;
+  return `
+    <div class="r-cover">
+      ${cover}
+      <span class="eq"><i></i><i></i><i></i></span>
+    </div>
+    <div class="r-title">
+      <div class="name">${esc(t.song_name)}</div>
+      <div class="artist">${esc(t.singers)}</div>
+    </div>
+    <div class="r-album">${esc(t.album) || '—'}</div>
+    <div class="r-dur">${esc(t.duration) || '—'}</div>
+    <div class="r-size ${t.lossless ? 'lossless' : ''}">${esc(t.file_size) || '—'}</div>
+    <div class="r-src"><span class="tag">${esc(t.source)}</span></div>
+    <div class="r-act">
+      <button class="a-play" title="播放">${ICON_PLAY}</button>
+      <button class="a-dl" title="下载">${ICON_DL}</button>
+      <button class="a-del" title="移出本地库">✕</button>
+    </div>`;
+}
+
+function wireLibRow(li, t) {
+  const id = t.libId;
+  li.querySelector('.a-play').onclick = async (e) => {
+    e.stopPropagation();
+    const tok = await ensureLibToken(id);
+    if (tok) { li.dataset.token = tok; play(tok); }
+  };
+  li.querySelector('.a-dl').onclick = async (e) => {
+    e.stopPropagation();
+    const tok = await ensureLibToken(id);
+    if (tok) { li.dataset.token = tok; startDownload(tok, e.currentTarget); }
+  };
+  li.querySelector('.a-del').onclick = async (e) => {
+    e.stopPropagation();
+    const res = await fetch(`/api/library/${id}`, { method: 'DELETE' });
+    if (res.ok) { li.remove(); libTokens.delete(id); updateLibStat(-1); }
+  };
+  li.onclick = async () => {
+    const tok = await ensureLibToken(id);
+    if (tok) { li.dataset.token = tok; play(tok); }
+  };
+}
+
+function renderLibRows(list) {
+  const ul = $('#results');
+  ul.innerHTML = '';
+  list.forEach((row) => {
+    const t = { libId: row.id, song_name: row.title, singers: row.artist,
+      album: row.album, duration: row.duration, file_size: row.file_size,
+      source: row.source_label || row.source, cover_url: row.cover_url,
+      lossless: !!row.lossless };
+    const li = document.createElement('li');
+    li.className = 'row';
+    li.dataset.libid = row.id;
+    li.innerHTML = libRowInner(t);
+    wireLibRow(li, t);
+    ul.appendChild(li);
+  });
+  updateLibStat();
+}
+
+function updateLibStat(delta) {
+  if (typeof delta === 'number') libTotal = Math.max(0, libTotal + delta);
+  const shown = document.querySelectorAll('#results .row').length;
+  $('#libStat').textContent = `共 ${libTotal} 首${shown !== libTotal ? ` · 显示 ${shown} 首` : ''}`;
+}
+
+async function showLibrary() {
+  exitPlaylist();
+  if (searchES) { searchES.close(); searchES = null; }
+  libMode = true;
+  tracks.clear(); queue = [];
+  $('#results').innerHTML = '';
+  $('#placeholder').hidden = true;
+  $('#resultsHead').hidden = false;
+  $('#plBar').hidden = true;
+  $('#libBar').hidden = false;
+  $('#libFilter').value = '';
+  const res = await fetch('/api/library?limit=500').then((r) => r.json()).catch(() => null);
+  if (!res) { toast('本地库读取失败'); return; }
+  libRows = res.tracks || [];
+  libTotal = res.total || 0;
+  renderLibRows(libRows);
+}
+
+function hideLibrary() {
+  if (!libMode) return;
+  libMode = false;
+  $('#libBar').hidden = true;
+  $('#results').innerHTML = '';
+  $('#resultsHead').hidden = true;
+  $('#placeholder').hidden = false;
+}
+
+$('#libBtn').onclick = showLibrary;
+$('#libClose').onclick = hideLibrary;
+$('#libFilter').oninput = () => {
+  const q = $('#libFilter').value.trim().toLowerCase();
+  renderLibRows(!q ? libRows : libRows.filter((r) =>
+    (`${r.title} ${r.artist}`).toLowerCase().includes(q)));
+};

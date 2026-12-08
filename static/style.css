@@ -167,6 +167,15 @@ button{font-family:inherit;cursor:pointer;border:none;background:none;color:inhe
 .plbar-acts button:hover{color:var(--text);border-color:var(--coral)}
 #plPlayAll{color:var(--text);background:var(--ink-4);border-color:transparent}
 #plPlayAll:hover{background:var(--ink-3)}
+#plResume{color:var(--text);background:var(--ink-4);border-color:transparent}
+
+/* ---------- 本地库 ---------- */
+.libbar .plbar-tag{color:var(--mint);border-color:rgba(95,227,192,.35)}
+.libbar input{width:170px;padding:6px 10px;border-radius:8px;background:var(--ink);
+  border:1px solid var(--line);color:var(--text);font-size:12.5px;outline:none}
+.libbar input:focus{border-color:var(--line-2)}
+.libbar input::placeholder{color:var(--muted-2)}
+.r-act .a-del:hover{background:rgba(224,112,143,.16);color:#ff8a96}
 
 /* ---------- import modal ---------- */
 .modal-scrim{position:fixed;inset:0;z-index:60;display:grid;place-items:center;
@@ -396,6 +405,8 @@ button{font-family:inherit;cursor:pointer;border:none;background:none;color:inhe
   .plbar-name{max-width:100%}
   .plbar-acts{margin-left:0}
   .plbar-acts button{padding:7px 11px}
+  .libbar .plbar-acts{flex-wrap:wrap}
+  .libbar input{width:100%;font-size:16px}
 
   /* 列表卡片化：封面 + 歌名/歌手 + 时长 + 操作；表头在手机上没用，直接隐藏 */
   .results-head{display:none}

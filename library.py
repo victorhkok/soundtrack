@@ -1,0 +1,270 @@
+'''Soundtrack local offline library (v3, 2026-12-08).
+
+Matched tracks are persisted to SQLite, so a container restart or an
+interrupted playlist match never loses them:
+- matching checks the library first: a track already in it returns
+  immediately, no re-search (re-import / reconnect after a drop is instant)
+- playing a track also saves it (a searched track that actually plays counts
+  as successfully resolved)
+- a library track is played by minting a fresh token from its stored
+  SongInfo; if the stored audio URL has expired, it is re-resolved once
+  and the row is updated
+
+Data lives in DATA_DIR (default /app/data, the ./data bind mount in
+docker-compose.yml), so rebuilding the image or deleting the container
+does not lose the library.
+'''
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+
+_LOCK = threading.Lock()
+_DB = None
+_DB_PATH = None
+
+
+def _data_dir():
+    d = os.environ.get('DATA_DIR') or '/app/data'
+    try:
+        os.makedirs(d, exist_ok=True)
+        probe = os.path.join(d, '.write-test')
+        with open(probe, 'w') as fh:
+            fh.write('ok')
+        os.remove(probe)
+        return d
+    except Exception:
+        # Local dev: /app not writable, fall back to data/ next to this file
+        d = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
+        os.makedirs(d, exist_ok=True)
+        return d
+
+
+def _norm(text):
+    s = (text or '').lower()
+    s = re.sub(r'[\(（\[【].*?[\)）\]】]', '', s)
+    s = re.sub(r'[\s\-_·.,，。!！?？\'"“”‘’&+/、~]', '', s)
+    return s
+
+
+def init_db():
+    global _DB, _DB_PATH
+    with _LOCK:
+        if _DB is not None:
+            return _DB
+        _DB_PATH = os.path.join(_data_dir(), 'library.db')
+        _DB = sqlite3.connect(_DB_PATH, check_same_thread=False)
+        _DB.execute('PRAGMA journal_mode=WAL')
+        _DB.execute('PRAGMA synchronous=NORMAL')
+        _DB.execute('''CREATE TABLE IF NOT EXISTS tracks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            artist TEXT NOT NULL,
+            title_norm TEXT NOT NULL DEFAULT '',
+            artist_norm TEXT NOT NULL DEFAULT '',
+            album TEXT DEFAULT '',
+            duration TEXT DEFAULT '',
+            duration_ms INTEGER DEFAULT 0,
+            source TEXT DEFAULT '',
+            source_label TEXT DEFAULT '',
+            ext TEXT DEFAULT '',
+            file_size TEXT DEFAULT '',
+            cover_url TEXT DEFAULT '',
+            has_lyric INTEGER DEFAULT 0,
+            lossless INTEGER DEFAULT 0,
+            identifier TEXT DEFAULT '',
+            song_json TEXT NOT NULL,
+            playlist TEXT DEFAULT '',
+            matched_at REAL NOT NULL,
+            last_played_at REAL,
+            play_count INTEGER DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )''')
+        _DB.execute('CREATE INDEX IF NOT EXISTS idx_tracks_key '
+                    'ON tracks(title_norm, artist_norm, duration_ms)')
+        _DB.execute('CREATE INDEX IF NOT EXISTS idx_tracks_updated '
+                    'ON tracks(updated_at DESC)')
+        _DB.commit()
+        return _DB
+
+
+def _db():
+    if _DB is None:
+        init_db()
+    return _DB
+
+
+def _clean_song_dict(d):
+    '''Drop non-JSON-safe / bulky fields before storing a SongInfo dict.'''
+    if not isinstance(d, dict):
+        return {}
+    out = {}
+    for k, v in d.items():
+        if k in ('downloaded_contents', 'work_dir', '_save_path'):
+            continue
+        try:
+            json.dumps(v)
+            out[k] = v
+        except (TypeError, ValueError):
+            try:
+                out[k] = str(v)
+            except Exception:
+                continue
+    return out
+
+
+def song_to_record(song_info, source, playlist=None):
+    '''Serialize a SongInfo into a library row dict (without id/timestamps).'''
+    if isinstance(song_info, dict):
+        d = dict(song_info)
+    else:
+        try:
+            from musicdl.modules.utils.data import SongInfo
+            d = song_info.todict() if isinstance(song_info, SongInfo) else {}
+        except Exception:
+            d = {}
+    d = _clean_song_dict(d)
+    dur_ms = 0
+    try:
+        dur_ms = int(d.get('duration_s') or 0) * 1000
+    except Exception:
+        pass
+    return {
+        'title': str(d.get('song_name') or ''),
+        'artist': str(d.get('singers') or ''),
+        'title_norm': _norm(d.get('song_name')),
+        'artist_norm': _norm(d.get('singers')),
+        'album': str(d.get('album') or ''),
+        'duration': str(d.get('duration') or ''),
+        'duration_ms': dur_ms,
+        'source': str(d.get('source') or source or ''),
+        'source_label': '',
+        'ext': str(d.get('ext') or '').lower().lstrip('.'),
+        'file_size': str(d.get('file_size') or ''),
+        'cover_url': str(d.get('cover_url') or ''),
+        'has_lyric': 1 if d.get('lyric') else 0,
+        'lossless': 1 if str(d.get('ext') or '').lower().lstrip('.') in
+                    {'flac', 'wav', 'ape', 'alac'} else 0,
+        'identifier': str(d.get('identifier') or ''),
+        'song_json': json.dumps(d, ensure_ascii=False),
+        'playlist': playlist or '',
+    }
+
+
+def save_track(song_info, source, playlist=None):
+    '''Upsert by (normalized title, artist, duration): returns row id.'''
+    rec = song_to_record(song_info, source, playlist)
+    if not rec['title']:
+        return None
+    now = time.time()
+    with _LOCK:
+        db = _db()
+        row = _find_locked(db, rec['title'], rec['artist'], rec['duration_ms'])
+        if row:
+            db.execute('''UPDATE tracks SET album=?, duration=?, duration_ms=?,
+                source=?, ext=?, file_size=?, cover_url=?, has_lyric=?, lossless=?,
+                identifier=?, song_json=?, playlist=?,
+                matched_at=?, updated_at=? WHERE id=?''',
+                (rec['album'], rec['duration'], rec['duration_ms'], rec['source'],
+                 rec['ext'], rec['file_size'], rec['cover_url'], rec['has_lyric'],
+                 rec['lossless'], rec['identifier'], rec['song_json'],
+                 playlist or row['playlist'], now, now, row['id']))
+            db.commit()
+            return row['id']
+        cur = db.execute('''INSERT INTO tracks
+            (title, artist, title_norm, artist_norm, album, duration, duration_ms,
+             source, source_label, ext, file_size, cover_url, has_lyric, lossless,
+             identifier, song_json, playlist, matched_at, created_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+            (rec['title'], rec['artist'], rec['title_norm'], rec['artist_norm'],
+             rec['album'], rec['duration'],
+             rec['duration_ms'], rec['source'], rec['source_label'], rec['ext'],
+             rec['file_size'], rec['cover_url'], rec['has_lyric'], rec['lossless'],
+             rec['identifier'], rec['song_json'], rec['playlist'], now, now, now))
+        db.commit()
+        return cur.lastrowid
+
+
+def _find_locked(db, title, artist, duration_ms):
+    '''Lookup by normalized title+artist, duration within 8s
+    (or either side unknown). Returns a row dict or None.'''
+    nt, na = _norm(title), _norm(artist)
+    if not nt:
+        return None
+    cur = db.execute('SELECT * FROM tracks WHERE title_norm=? AND artist_norm=?',
+                     (nt, na))
+    cols = [c[0] for c in cur.description]
+    for r in cur.fetchall():
+        row = dict(zip(cols, r))
+        d = abs(int(row['duration_ms'] or 0) - int(duration_ms or 0))
+        if d <= 8000 or not row['duration_ms'] or not duration_ms:
+            return row
+    return None
+
+
+def find_track(title, artist, duration_ms=0):
+    with _LOCK:
+        return _find_locked(_db(), title, artist, duration_ms)
+
+
+def get_track(track_id):
+    with _LOCK:
+        db = _db()
+        cur = db.execute('SELECT * FROM tracks WHERE id=?', (int(track_id),))
+        row = cur.fetchone()
+        if not row:
+            return None
+        return dict(zip([c[0] for c in cur.description], row))
+
+
+def list_tracks(query=None, limit=200, offset=0):
+    with _LOCK:
+        db = _db()
+        if query:
+            q = '%{}%'.format(query)
+            cur = db.execute('''SELECT * FROM tracks
+                WHERE title LIKE ? OR artist LIKE ? OR album LIKE ?
+                ORDER BY updated_at DESC LIMIT ? OFFSET ?''',
+                (q, q, q, int(limit), int(offset)))
+        else:
+            cur = db.execute('''SELECT * FROM tracks ORDER BY updated_at DESC
+                LIMIT ? OFFSET ?''', (int(limit), int(offset)))
+        cols = [c[0] for c in cur.description]
+        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+        total = db.execute('SELECT COUNT(*) FROM tracks').fetchone()[0]
+        for r in rows:
+            r.pop('song_json', None)
+        return {'total': total, 'tracks': rows}
+
+
+def delete_track(track_id):
+    with _LOCK:
+        db = _db()
+        cur = db.execute('DELETE FROM tracks WHERE id=?', (int(track_id),))
+        db.commit()
+        return cur.rowcount > 0
+
+
+def touch_played(track_id):
+    with _LOCK:
+        db = _db()
+        db.execute('''UPDATE tracks SET last_played_at=?, play_count=play_count+1,
+            updated_at=? WHERE id=?''', (time.time(), time.time(), int(track_id)))
+        db.commit()
+
+
+def count_tracks():
+    with _LOCK:
+        return _db().execute('SELECT COUNT(*) FROM tracks').fetchone()[0]
+
+
+def rebuild_song(row):
+    '''Rebuild a SongInfo from a stored library row.'''
+    try:
+        from musicdl.modules.utils.data import SongInfo
+        return SongInfo.fromdict(json.loads(row['song_json']))
+    except Exception:
+        return None

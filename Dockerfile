@@ -29,8 +29,9 @@ COPY repo/ ./repo/
 RUN python -m pip install --no-deps -e ./repo
 
 COPY app.py ./
+COPY library.py ./
 COPY static/ ./static/
-RUN mkdir -p /app/downloads
+RUN mkdir -p /app/downloads /app/data
 
 EXPOSE 5000
 

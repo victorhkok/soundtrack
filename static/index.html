@@ -23,6 +23,10 @@
     </div>
   </div>
 
+    <button type="button" class="import-btn" id="libBtn" title="本地离线库：匹配成功 / 播放过的歌都在这里">
+      本地库
+    </button>
+
     <button type="button" class="import-btn" id="importBtn" title="导入网易云歌单 / 粘贴曲目列表">
       <svg viewBox="0 0 24 24" width="14" height="14"><path d="M4 6h11M4 12h11M4 18h7M18 12v7m0 0l-3-3m3 3l3-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       导入歌单
@@ -58,7 +62,18 @@
     <div class="plbar-acts">
       <button type="button" id="plPlayAll">播放全部</button>
       <button type="button" id="plStop">停止匹配</button>
+      <button type="button" id="plResume" hidden>继续匹配</button>
       <button type="button" id="plClose">退出歌单</button>
+    </div>
+  </div>
+  <div class="plbar libbar" id="libBar" hidden>
+    <div class="plbar-main">
+      <span class="plbar-tag">本地库</span>
+      <span class="plbar-stat" id="libStat"></span>
+    </div>
+    <div class="plbar-acts">
+      <input id="libFilter" type="text" placeholder="筛选歌名 / 艺人…" spellcheck="false">
+      <button type="button" id="libClose">退出本地库</button>
     </div>
   </div>
   <div class="results-head" id="resultsHead" hidden>
