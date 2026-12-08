@@ -110,6 +110,21 @@
     </div>
   </div>
   <div class="lyrics-scroll" id="lyricsScroll"></div>
+  <div class="lyrics-controls">
+    <div class="lyr-seek">
+      <span class="time" id="lyrCur">0:00</span>
+      <div class="seek-track" id="lyrSeekTrack"><div class="seek-fill" id="lyrSeekFill"></div><div class="seek-knob" id="lyrSeekKnob"></div></div>
+      <span class="time" id="lyrDur">0:00</span>
+    </div>
+    <div class="lyr-btns">
+      <button id="lyrPrev" class="t-btn" aria-label="上一首"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M7 5v14M19 5L9 12l10 7z" fill="currentColor"/></svg></button>
+      <button id="lyrPlay" class="t-btn play" aria-label="播放/暂停">
+        <svg class="lyr-ic-play" viewBox="0 0 24 24" width="22" height="22"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>
+        <svg class="lyr-ic-pause" viewBox="0 0 24 24" width="22" height="22" hidden><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>
+      </button>
+      <button id="lyrNext" class="t-btn" aria-label="下一首"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M17 5v14M5 5l10 7L5 19z" fill="currentColor"/></svg></button>
+    </div>
+  </div>
 </aside>
 
 <!-- Downloads drawer -->
@@ -194,6 +209,6 @@
 
 <audio id="audio" crossorigin="anonymous"></audio>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=3.4"></script>
+<script src="/static/app.js?v=3.6"></script>
 </body>
 </html>

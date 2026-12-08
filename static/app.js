@@ -424,8 +424,8 @@ if ('mediaSession' in navigator) {
 $('#prevBtn').onclick = () => step(-1);
 $('#nextBtn').onclick = () => step(1);
 audio.addEventListener('ended', () => step(1));
-audio.addEventListener('play', () => syncPlayIcon(true));
-audio.addEventListener('pause', () => syncPlayIcon(false));
+audio.addEventListener('play', () => { syncPlayIcon(true); document.body.classList.add('is-playing'); });
+audio.addEventListener('pause', () => { syncPlayIcon(false); document.body.classList.remove('is-playing'); });
 // a token's upstream link can die mid-play (signed/short-lived URLs,
 // upstream resets) – the element errors and the lock screen goes stale.
 // Retry once with a freshly re-resolved token; if that fails too, move
@@ -464,16 +464,22 @@ audio.addEventListener('error', async () => {
 function syncPlayIcon(playing) {
   $('.ic-play').style.display = playing ? 'none' : 'block';
   $('.ic-pause').style.display = playing ? 'block' : 'none';
+  const lp = document.querySelector('.lyr-ic-play'), lq = document.querySelector('.lyr-ic-pause');
+  if (lp) lp.style.display = playing ? 'none' : 'block';
+  if (lq) lq.style.display = playing ? 'block' : 'none';
 }
 
 /* time + seek */
-audio.addEventListener('loadedmetadata', () => { $('#durTime').textContent = fmt(audio.duration); });
+audio.addEventListener('loadedmetadata', () => { $('#durTime').textContent = fmt(audio.duration); $('#lyrDur').textContent = fmt(audio.duration); });
 audio.addEventListener('timeupdate', () => {
   const d = audio.duration || 0, c = audio.currentTime || 0;
   $('#curTime').textContent = fmt(c);
+  $('#lyrCur').textContent = fmt(c);
   const p = d ? (c / d) * 100 : 0;
   $('#seekFill').style.width = p + '%';
   $('#seekKnob').style.left = p + '%';
+  $('#lyrSeekFill').style.width = p + '%';
+  $('#lyrSeekKnob').style.left = p + '%';
   syncLyric(c);
 });
 function fmt(s) { if (!isFinite(s)) return '0:00'; s = Math.floor(s); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
@@ -624,18 +630,51 @@ function openLyrics() {
   lyricActive = -1;
   syncLyric(audio.currentTime || 0);
 }
+function closeLyrics() {
+  $('#lyricsPanel').classList.remove('open');
+  $('#lyricsToggle').classList.remove('on');
+}
 $('#lyricsToggle').onclick = () => {
-  const p = $('#lyricsPanel');
-  if (p.classList.contains('open')) {
-    p.classList.remove('open'); $('#lyricsToggle').classList.remove('on');
-  } else openLyrics();
+  if ($('#lyricsPanel').classList.contains('open')) closeLyrics();
+  else openLyrics();
 };
 // tap the now-playing song (cover / title) to open the lyrics view
 document.querySelector('.np-meta').addEventListener('click', (e) => {
   if (e.target.closest('#lyricsToggle')) return; // the 词 button toggles by itself
   openLyrics();
 });
-$('#lyricsClose').onclick = () => { $('#lyricsPanel').classList.remove('open'); $('#lyricsToggle').classList.remove('on'); };
+$('#lyricsClose').onclick = () => closeLyrics();
+
+/* lyrics-view transport: same audio element, same queue */
+$('#lyrPrev').onclick = () => step(-1);
+$('#lyrNext').onclick = () => step(1);
+$('#lyrPlay').onclick = () => $('#playBtn').click();
+dragControl($('#lyrSeekTrack'), (ratio) => { if (audio.duration) audio.currentTime = ratio * audio.duration; });
+
+/* swipe: left on the main view opens lyrics, right on lyrics returns */
+function addSwipe(el, { onLeft, onRight }) {
+  if (!el) return;
+  let x0 = 0, y0 = 0, tracking = false;
+  el.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) { tracking = false; return; }
+    // buttons, inputs, seek/volume drags and the source chips keep their
+    // own gestures; everything else on the surface may start a swipe
+    if (e.target.closest('input,textarea,select,button,a,.seek-track,.vol-track,.chips')) { tracking = false; return; }
+    x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; tracking = true;
+  }, { passive: true });
+  el.addEventListener('touchend', (e) => {
+    if (!tracking) return;
+    tracking = false;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - x0, dy = t.clientY - y0;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.3) return;
+    if (dx < 0 && onLeft) onLeft();
+    if (dx > 0 && onRight) onRight();
+  }, { passive: true });
+}
+addSwipe(document.querySelector('.results-wrap'), { onLeft: openLyrics });
+addSwipe(document.querySelector('.player'), { onLeft: openLyrics });
+addSwipe(document.querySelector('#lyricsPanel'), { onRight: closeLyrics });
 
 /* ------------------------------------------------------------------ */
 /* downloads                                                           */

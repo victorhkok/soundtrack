@@ -930,11 +930,43 @@ def _resolve_stream(job):
 
     yield 'event: start\ndata: ' + json.dumps({'total': total}, ensure_ascii=False) + '\n\n'
 
+    # resume: replay library hits first, before any network search, so a
+    # re-run starts at the saved progress (e.g. 47 / 295) instead of 0,
+    # and the stored matched count never regresses while the job re-runs.
+    pre_hit = {}
+    for e in entries:
+        try:
+            row = _library.find_track(e['title'], e.get('artist', ''),
+                                      int(e.get('duration_ms') or 0))
+            song = _library.rebuild_song(row) if row else None
+        except Exception:
+            row, song = None, None
+        if song is not None and getattr(song, 'download_url', None):
+            pre_hit[e['index']] = (song, (row or {}).get('source') or sources[0])
+    for index in sorted(pre_hit):
+        song, source = pre_hit[index]
+        token = REGISTRY.add(song, source)
+        matched += 1
+        payload = {'index': index, 'status': 'matched', 'matched': matched,
+                   'total': total, 'track': _track_payload(song, token)}
+        asked_raw = str(by_index[index]['title']).lower()
+        title_raw = str(getattr(song, 'song_name', '')).lower()
+        approx = (not any(w in asked_raw for w in VERSION_WORDS) and
+                  any(w in title_raw for w in VERSION_WORDS))
+        payload['approx'] = approx
+        payload['track']['approx'] = approx
+        yield 'event: item\ndata: ' + json.dumps(payload, ensure_ascii=False) + '\n\n'
+    if matched and job.get('playlist_id'):
+        try:
+            _library.update_playlist_matched(job['playlist_id'], matched)
+        except Exception:
+            pass
+
     from concurrent.futures import ThreadPoolExecutor, as_completed
     last_beat = time.time()
     done_count = 0
     with ThreadPoolExecutor(max_workers=6) as pool:
-        futures = {pool.submit(_match_entry, e, sources, playlist=job.get('name')): e['index'] for e in entries}
+        futures = {pool.submit(_match_entry, e, sources, playlist=job.get('name')): e['index'] for e in entries if e['index'] not in pre_hit}
         pending = set(futures)
         while pending:
             # heartbeat so the UI never sits at "匹配中 0 / N" with no sign of
@@ -1409,9 +1441,10 @@ def api_playlist_get(pid):
 
 @app.route('/api/playlists/<int:pid>/rematch', methods=['POST'])
 def api_playlist_rematch(pid):
-    '''Start a new match job from a stored playlist. The match checks the
-    local library first, so songs matched before come back instantly;
-    the history row's matched count is refreshed in place.'''
+    '''Start a new match job from a stored playlist. Library hits are
+    replayed first (see _resolve_stream), so the run resumes at the
+    saved progress instead of restarting from 0; the history row's
+    matched count is refreshed in place.'''
     row = _library.get_playlist(_current_user(), pid)
     if not row:
         return jsonify({'error': 'not found'}), 404

@@ -280,10 +280,35 @@ def count_tracks():
 # imported playlists (history, per account)
 # ---------------------------------------------------------------------------
 def save_playlist(user, name, kind, total, sources, entries):
-    '''One row per import; returns the playlist id.'''
+    '''One row per playlist; returns the playlist id.
+
+    Re-importing the same playlist (same user, same name, same
+    title/artist sequence) updates the existing row in place instead of
+    inserting a duplicate, and keeps its saved matched count — so the
+    history shows one row per playlist with the latest progress.'''
     now = time.time()
+    entries = list(entries or [])
+    sig = [(str(e.get('title', '')), str(e.get('artist', ''))) for e in entries]
     with _LOCK:
         db = _db()
+        cur = db.execute('''SELECT id, entries FROM playlists
+            WHERE user=? AND name=? ORDER BY updated_at DESC''',
+            (user or '', name or '导入的歌单'))
+        for row in cur.fetchall():
+            try:
+                old = json.loads(row[1] or '[]')
+            except Exception:
+                old = []
+            old_sig = [(str(e.get('title', '')), str(e.get('artist', '')))
+                       for e in old]
+            if old_sig == sig:
+                db.execute('''UPDATE playlists SET kind=?, total=?, sources=?,
+                    entries=?, updated_at=? WHERE id=?''',
+                    (kind or '', int(total or 0),
+                     json.dumps(list(sources or []), ensure_ascii=False),
+                     json.dumps(entries, ensure_ascii=False), now, row[0]))
+                db.commit()
+                return row[0]
         cur = db.execute('''INSERT INTO playlists
             (user, name, kind, total, matched, sources, entries,
              created_at, updated_at)
