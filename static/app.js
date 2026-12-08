@@ -371,6 +371,7 @@ function play(token) {
   $('#player').dataset.empty = 'false';
   $('#npTitle').textContent = t.song_name;
   $('#npArtist').textContent = t.singers;
+  updateLyricsNow(t);
   const cv = $('#npCover');
   cv.innerHTML = `<div class="np-cover-fallback">♪</div>`;
   if (t.cover_url) {
@@ -540,6 +541,7 @@ function roundRect(ctx, x, y, w, h, r) {
 /* ------------------------------------------------------------------ */
 let lyricLines = [];   // {t, text}
 let lyricActive = -1;
+let lyricSongName = '';
 
 async function loadLyrics(token) {
   lyricLines = []; lyricActive = -1;
@@ -572,6 +574,18 @@ function parseLRC(text) {
   }
   return out.sort((a, b) => a.t - b.t);
 }
+function updateLyricsNow(t) {
+  lyricSongName = t.song_name;
+  $('#lyricsTitle').textContent = t.song_name;
+  $('#lyricsArtist').textContent = t.singers;
+  const cv = $('#lyricsCover');
+  cv.innerHTML = '<div class="np-cover-fallback">♪</div>';
+  if (t.cover_url) {
+    const img = new Image();
+    img.onload = () => { cv.innerHTML = ''; cv.appendChild(img); };
+    img.src = `/api/cover/${currentToken}`;
+  }
+}
 function syncLyric(c) {
   if (!lyricLines.length) return;
   let idx = -1;
@@ -588,13 +602,39 @@ function syncLyric(c) {
       scroll.scrollTo({ top, behavior: 'smooth' });
     }
   }
+  // lock screen lyrics: iOS exposes no lyrics channel to web pages, so the
+  // current line is published as the Media Session title instead (the song
+  // title returns for the intro/outro, where no line applies). The lock
+  // screen then shows the lyric line where the song title normally sits,
+  // changing line by line as the song plays.
+  if ('mediaSession' in navigator && navigator.mediaSession.metadata) {
+    try {
+      const line = idx >= 0 && lyricLines[idx] ? lyricLines[idx].text : '';
+      navigator.mediaSession.metadata.title = line || lyricSongName || '未知曲目';
+    } catch { /* best effort: the OS may ignore live title updates */ }
+  }
+}
+function openLyrics() {
+  if (!currentToken) return;
+  const p = $('#lyricsPanel');
+  p.classList.add('open');
+  $('#lyricsToggle').classList.add('on');
+  $('#dlDrawer').classList.remove('open');
+  // jump to the current line right away
+  lyricActive = -1;
+  syncLyric(audio.currentTime || 0);
 }
 $('#lyricsToggle').onclick = () => {
   const p = $('#lyricsPanel');
-  p.classList.toggle('open');
-  $('#lyricsToggle').classList.toggle('on', p.classList.contains('open'));
-  if (p.classList.contains('open')) $('#dlDrawer').classList.remove('open');
+  if (p.classList.contains('open')) {
+    p.classList.remove('open'); $('#lyricsToggle').classList.remove('on');
+  } else openLyrics();
 };
+// tap the now-playing song (cover / title) to open the lyrics view
+document.querySelector('.np-meta').addEventListener('click', (e) => {
+  if (e.target.closest('#lyricsToggle')) return; // the 词 button toggles by itself
+  openLyrics();
+});
 $('#lyricsClose').onclick = () => { $('#lyricsPanel').classList.remove('open'); $('#lyricsToggle').classList.remove('on'); };
 
 /* ------------------------------------------------------------------ */
