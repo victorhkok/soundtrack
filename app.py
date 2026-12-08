@@ -859,6 +859,16 @@ def _score_entry(entry, song):
     return min(score, 1.12)
 
 
+LOSSLESS_EXTS = {'flac', 'wav', 'ape', 'alac'}
+
+
+def _is_lossless(song):
+    '''True for lossless audio (FLAC/WAV/APE/ALAC). Victor asked for normal
+    quality: these are only the fallback when no standard-quality match
+    exists, and they are never cached.'''
+    return str(getattr(song, 'ext', '')).lower().lstrip('.') in LOSSLESS_EXTS
+
+
 def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
                  use_library=True):
     '''Search each source in turn; stop as soon as a confident match appears.
@@ -893,6 +903,7 @@ def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
 
     keyword = f"{entry['title']} {entry.get('artist', '')}".strip()
     best, best_score = None, 0.0
+    best_lq, best_lq_score = None, 0.0
     for source in sources:
         try:
             client = MANAGER.client(source)
@@ -910,12 +921,19 @@ def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
         while time.time() - start < per_source_timeout:
             for song in list(bucket):
                 score = _score_entry(entry, song)
-                if score > best_score:
+                if _is_lossless(song):
+                    if score > best_lq_score:
+                        best_lq_score, best_lq = score, (song, source)
+                elif score > best_score:
                     best_score, best = score, (song, source)
             if best_score >= 0.95 or not worker.is_alive():
                 break
             time.sleep(0.25)
 
+    # normal quality first; a lossless match is only the fallback when no
+    # standard-quality version was found anywhere
+    if best_score < 0.75 and best_lq_score >= 0.75:
+        best, best_score = best_lq, best_lq_score
     if best_score >= 0.75:
         with CACHE_LOCK:
             MATCH_CACHE[key] = best
@@ -1641,6 +1659,10 @@ def _cache_download(track_id, url, headers, cookies, ext):
     file is renamed only on success, so a partial download is never
     served; a failed download simply leaves the track uncached and the
     next play retries it.'''
+    # lossless files are ~30x bigger and would eat the 5 GiB cache in a few
+    # dozen songs — never cache them, just stream them from the upstream
+    if (ext or 'mp3').lstrip('.').lower() in LOSSLESS_EXTS:
+        return
     with _CACHE_DL_LOCK:
         if track_id in _CACHE_DOWNLOADING:
             return
@@ -1702,6 +1724,44 @@ def api_cache():
     })
 
 
+def _refresh_entry(entry):
+    '''Re-resolve an entry whose upstream URL went stale, in place.
+
+    Aggregator audio links are often signed or short-lived, so a song
+    matched hours ago can be dead when it is finally played. Re-match the
+    same title/artist from scratch (library ignored, so the fresh search
+    returns a live URL, preferring normal quality), save the fresh song to
+    the library and swap it into the entry; the caller's token keeps
+    working. Returns True if the entry now carries a fresh URL.'''
+    song = entry['song_info']
+    title = getattr(song, 'song_name', '') or ''
+    artist = getattr(song, 'singers', '') or ''
+    if not title:
+        return False
+    sources = [s for s in ['JBSouMusicClient', 'MiguMusicClient',
+                           'BodianMusicClient', 'TuneHubMusicClient']
+               if s in SUPPORTED_SOURCES]
+    fresh = _match_entry({'title': title, 'artist': artist, 'duration_ms': 0},
+                         sources, per_source_timeout=10.0, use_library=False)
+    if not fresh:
+        return False
+    new_song, source = fresh
+    try:
+        _library.save_track(new_song, source)
+    except Exception:
+        pass
+    client = MANAGER.client(source)
+    headers = dict(getattr(client, 'default_download_headers', {}) or {})
+    headers.update(dict(getattr(new_song, 'default_download_headers', {}) or {}))
+    cookies = dict(getattr(client, 'default_download_cookies', {}) or {})
+    cookies.update(dict(getattr(new_song, 'default_download_cookies', {}) or {}))
+    entry['song_info'] = new_song
+    entry['source'] = source
+    entry['headers'] = headers
+    entry['cookies'] = cookies
+    return True
+
+
 @app.route('/api/stream/<token>')
 def api_stream(token):
     '''Proxy the upstream audio with Range support so <audio> can seek.
@@ -1759,8 +1819,30 @@ def api_stream(token):
     try:
         up = _upstream_get(url, headers=upstream_headers, cookies=entry['cookies'],
                            stream=True, timeout=(10, 30))
-    except Exception as err:
-        return f'upstream error: {err}', 502
+        if up.status_code >= 400 and up.status_code != 416:
+            up.close()
+            raise ValueError(f'upstream status {up.status_code}')
+    except Exception:
+        # the stored link went stale (expired/signed URL) — re-resolve once
+        # and retry with the fresh link instead of failing the playback
+        if not _refresh_entry(entry):
+            return 'upstream error', 502
+        url = getattr(entry['song_info'], 'download_url', None)
+        if not isinstance(url, str) or not url.startswith('http'):
+            return 'no audio url', 502
+        ext = (str(entry['song_info'].ext) or 'mp3').lstrip('.').lower()
+        upstream_headers = dict(entry['headers'])
+        if range_header:
+            upstream_headers['Range'] = range_header
+        try:
+            up = _upstream_get(url, headers=upstream_headers,
+                               cookies=entry['cookies'], stream=True,
+                               timeout=(10, 30))
+            if up.status_code >= 400 and up.status_code != 416:
+                up.close()
+                return 'upstream error', 502
+        except Exception as err:
+            return f'upstream error: {err}', 502
 
     ext = (str(song.ext) or 'mp3').lstrip('.').lower()
     resp_headers = {
