@@ -24,6 +24,21 @@ AUTH_USERS=test01:123456,test02:123456
 登录成功后服务端签发 `st_auth` Cookie，会话可用于 SSE 流、音频流和封面
 （iOS Safari 的 EventSource 不会附带 Basic Auth，所以必须走 Cookie）。
 
+## 网易云 VIP 接入（v4.4）
+
+只用你自己的网易云 VIP，不用开绿钻，也不改 QQ 那边的点歌卡片。
+
+1. 浏览器登录 https://music.163.com，F12 → Application → Cookies → music.163.com，复制 `MUSIC_U` 的值。
+2. 服务器上复制 `.env.example` 为 `.env`，填 `NETEASE_MUSIC_U=你复制的值`（只贴值，不要贴整个 Cookie 头）。`.env` 已在 `.gitignore` 里，不进仓库。
+3. 重启：`docker compose up -d --build`（改 Cookie 必须重启，网易云客户端是进程内缓存的）。
+4. 校验：登录后打开 `GET /api/netease/status`，应为 `configured=true、valid=true、vip=true`，还会返回你的昵称和 `vip_type`。接口永远不返回 Cookie 本身，只返回一个指纹前 8 位。
+
+原理：填了之后，`NeteaseMusicClient` 在初始化时拿到你的 `MUSIC_U`，musicdl 会走网易云官方 EAPI 拿音频链接，按高音质到低音质试，VIP 歌和无损才能出声。不填时行为不变，还是默认共享 Cookie + 第三方解析。歌单导入时，私密歌单 /「我喜欢的音乐」也会带上你的 Cookie 去读。
+
+回落规则（其他接口都保留）：网易云官方接口搜不到 / 拿不到链接时，不会直接失败——先回落到第三方解析站（网易云那路），再回落到 JBSou / 咪咕 / 波点 / TuneHub 这些源，歌单匹配时网易云是加进去的，不是替换原来的四个源。搜索本身就是多源并行跑的，一个源挂了不影响其他源出结果。
+
+注意两点：`MUSIC_U` 是登录凭证，相当于密码，过期或退出登录后要重新复制；如果服务器出口在海外，网易云官方接口仍可能因地区锁返回空或试听，先用一首 VIP 歌实测再定。
+
 ## 登录页（v4.1）
 
 打开首页未登录时不再弹浏览器原生登录框，而是显示声轨登录页

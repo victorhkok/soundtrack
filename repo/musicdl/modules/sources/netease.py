@@ -626,7 +626,16 @@ class NeteaseMusicClient(BaseMusicClient):
         return song_info
     '''_parsewiththirdpartapis'''
     def _parsewiththirdpartapis(self, search_result: dict, request_overrides: dict = None):
-        if (cookies := self.default_cookies or (request_overrides := request_overrides or {}).get('cookies')) and (cookies != DEFAULT_COOKIES): return SongInfo(source=self.source, raw_data={'quality': MUSIC_QUALITIES[-1]})
+        # Soundtrack v4.4 patch: upstream musicdl returns early here when a
+        # custom cookie is set, so a VIP official-API failure left no
+        # fallback at all. That early return is removed on purpose: the
+        # third-party resolvers below are kept as a fallback and only use
+        # the song id (no VIP cookie is sent to them). Call order in
+        # _search / parseplaylist is third-party first, then official
+        # EAPI in _parsewithofficialapiv1; the official result wins when
+        # it is valid / higher quality, otherwise the third-party result
+        # is kept (see _parsewithofficialapiv1's final fallback to
+        # song_info_flac). So: VIP first, other interfaces if VIP fails.
         l1_parser_funcs = [self._parsewithtmetuapi, self._parsewithxuanluogeapi, self._parsewithkangqiovoapi, self._parsewithchkszapi, self._parsewithznnuapi, self._parsewithxiaoqinapi, self._parsewithvincentzyu233api, self._parsewithbileizhenapi, self._parsewithjfjtapi, ] # svip
         l2_parser_funcs = [self._parsewithxunjinluapi, self._parsewithbugpkapi, self._parsewithxingmianapi, self._parsewithrrvennapi, self._parsewithhaitangwapi, self._parsewithguyueiapi, self._parsewithcunyuapi, ] # svip, but unstable accounts
         l3_parser_funcs = [self._parsewithnanorockyapi, self._parsewithyutangxiaowuapi, self._parsewithcocodownloaderapi, self._parsewithffapi, self._parsewithgdstudioapi, self._parsewithqjqqapi, self._parsewithbyfunsapi, self._parsewithxiaotapi, self._parsewithxcvtsapi, self._parsewithxianyuwapi, self._parsewithlzmhhhapi, ] # vip

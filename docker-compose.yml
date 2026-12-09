@@ -16,6 +16,11 @@ services:
       # 鉴权账号来自项目目录的 .env（AUTH_USERS=test01:…,test02:…,test03:…），
       # .env 只在服务器上、不进 Git、不随部署覆盖；这里只写引用，不写密码
       AUTH_USERS: ${AUTH_USERS:-}
+      # v4.4 网易云 VIP：填你自己的 MUSIC_U（见 .env.example）。
+      # 只在服务器 .env 里写，不进 Git；改完要 docker compose up -d 重启。
+      # 不填时行为不变，走默认共享 Cookie + 第三方解析。
+      NETEASE_MUSIC_U: ${NETEASE_MUSIC_U:-}
+      NETEASE_COOKIES: ${NETEASE_COOKIES:-}
     volumes:
       # 左边是宿主机目录，右边是容器内下载目录；删容器不会丢歌
       - ./downloads:/app/downloads

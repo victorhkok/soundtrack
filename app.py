@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "4.3"
+VERSION = "4.4"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -101,6 +101,73 @@ CACHE_DIR = os.environ.get('CACHE_DIR') or os.path.join(HERE, 'cache')
 os.makedirs(CACHE_DIR, exist_ok=True)
 CACHE_TTL_SECONDS = 24 * 3600
 CACHE_MAX_BYTES = 5 * 1024 ** 3
+
+# ---------------------------------------------------------------------------
+# NetEase VIP (MUSIC_U) — v4.4
+# ---------------------------------------------------------------------------
+# Your own NetEase VIP is used ONLY via env var, never hardcoded and never
+# committed:
+#   NETEASE_MUSIC_U=<MUSIC_U value from music.163.com cookies>
+#   NETEASE_COOKIES="MUSIC_U=xxx; __csrf=yyy"   (full cookie string, optional)
+# NETEASE_COOKIES takes precedence when both are set. A bare MUSIC_U value
+# and a full "k=v; k=v" string are both accepted for NETEASE_MUSIC_U.
+#
+# Why this matters — musicdl's NeteaseMusicClient (repo/musicdl/modules/
+# sources/netease.py, repo/musicdl/modules/utils/neteaseutils.py):
+#   * no custom cookie  -> DEFAULT_COOKIES (a shared MUSIC_U) + third-party
+#     resolvers first, official EAPI only as a fallback;
+#   * custom cookie set -> _parsewithofficialapiv1() calls
+#     interface3.music.163.com/eapi/song/enhance/player/url/v1 with your
+#     cookie, trying MUSIC_QUALITIES from high to low
+#     (jymaster / jyeffect / sky / hires / lossless / dolby / exhigh /
+#     standard), so VIP-only tracks and high quality need YOUR cookie.
+#   * fallback (v4.4, user requirement): other interfaces are KEPT.
+#     Upstream musicdl skipped third-party resolvers entirely when a
+#     custom cookie was set; that early return is removed in the vendored
+#     netease.py in this repo. Order is now VIP official first in effect
+#     (higher quality wins), third-party result kept when official fails
+#     or returns no usable URL, and across sources JBSou / Migu / Bodian /
+#     TuneHub still run in parallel — a NetEase failure never blocks them.
+# The cookie is a login credential: never log it, never return it from any
+# API, never put it in the repo. Only a sha256 fingerprint prefix is ever
+# exposed, for telling which cookie is loaded. Restart after changing it:
+# ClientManager caches the built Netease client for the process lifetime.
+def _parse_cookie_string(raw):
+    '''"MUSIC_U=xxx; __csrf=yyy" or a bare MUSIC_U value -> dict.'''
+    raw = (raw or '').strip()
+    if not raw:
+        return {}
+    if '=' not in raw and ';' not in raw:
+        return {'MUSIC_U': raw}
+    out = {}
+    for part in raw.split(';'):
+        part = part.strip()
+        if not part or '=' not in part:
+            continue
+        k, v = part.split('=', 1)
+        k, v = k.strip(), v.strip().strip('"')
+        if k and v:
+            out[k] = v
+    return out
+
+
+def _netease_cookies():
+    '''Your NetEase cookies as a dict, or {} when not configured.'''
+    full = _parse_cookie_string(os.environ.get('NETEASE_COOKIES') or '')
+    if full.get('MUSIC_U'):
+        return full
+    single = _parse_cookie_string(os.environ.get('NETEASE_MUSIC_U') or '')
+    if single.get('MUSIC_U'):
+        return single
+    return {}
+
+
+def _netease_cookie_fingerprint():
+    '''First 8 hex of sha256(MUSIC_U); safe to show in logs/status.'''
+    cookies = _netease_cookies()
+    if not cookies.get('MUSIC_U'):
+        return None
+    return hashlib.sha256(cookies['MUSIC_U'].encode()).hexdigest()[:8]
 
 # All 57 clients musicdl registers, minus the ones that cannot run without extra
 # credentials (they raise on __init__, so they must never be built blindly).
@@ -265,6 +332,20 @@ def _auto_sources(candidates=None):
 MATCH_SOURCES = ['JBSouMusicClient', 'MiguMusicClient',
                  'BodianMusicClient', 'TuneHubMusicClient']
 
+
+def _match_sources():
+    '''Playlist-matching sources: the original four are always kept.
+
+    When a VIP cookie is configured, NeteaseMusicClient is ADDED (not
+    substituted) so a VIP track can match at high quality first; if
+    NetEase finds nothing, the other four still run in parallel and
+    _match_entry keeps the first confident match. When no VIP cookie
+    is set, the list is exactly the original MATCH_SOURCES.
+    '''
+    if _netease_cookies():
+        return MATCH_SOURCES + ['NeteaseMusicClient']
+    return list(MATCH_SOURCES)
+
 SEARCH_SIZE_PER_SOURCE = 8       # how many tracks to try to resolve per source
 PER_SOURCE_TIMEOUT = 60          # seconds before a hanging source is abandoned
                                  # (aggregators that work from overseas egress,
@@ -301,6 +382,18 @@ class ClientManager:
                         'enable_search_curl_cffi': True,
                         'enable_parse_curl_cffi': True,
                         'enable_download_curl_cffi': True}}
+        # v4.4 NetEase VIP: only NeteaseMusicClient gets your MUSIC_U, and
+        # only when NETEASE_MUSIC_U / NETEASE_COOKIES is set. musicdl then
+        # uses the official EAPI with your cookie instead of the shared
+        # default + third-party resolvers. No cookie -> behaviour unchanged.
+        if source == 'NeteaseMusicClient':
+            _vip = _netease_cookies()
+            if _vip:
+                cfg[source].update({
+                    'default_search_cookies': dict(_vip),
+                    'default_parse_cookies': dict(_vip),
+                    'default_download_cookies': dict(_vip),
+                })
         mc = musicdl.MusicClient(music_sources=[source], init_music_clients_cfg=cfg)
         return mc.music_clients[source]
 
@@ -581,26 +674,76 @@ def _parse_dur(text):
 _CC_IMPERSONATE = 'chrome131'
 
 
-def _http_get(url, headers=None, timeout=15, allow_redirects=True):
+def _http_get(url, headers=None, timeout=15, allow_redirects=True, cookies=None):
     '''GET with a Chrome TLS fingerprint, falling back to plain requests.
 
     Returns a requests-like response (has .status_code, .url, .text, .json()).
     Raises the last exception if both transports fail.
+    cookies is a dict (e.g. {'MUSIC_U': ...}) or None; it is never logged.
     '''
     headers = dict(headers or {})
     last_err = None
     if _cc_requests is not None:
         try:
-            return _cc_requests.get(url, headers=headers, timeout=timeout,
+            return _cc_requests.get(url, headers=headers, cookies=cookies,
+                                    timeout=timeout,
                                     impersonate=_CC_IMPERSONATE,
                                     allow_redirects=allow_redirects)
         except Exception as err:
             last_err = err
     try:
-        return requests.get(url, headers=headers, timeout=timeout,
+        return requests.get(url, headers=headers, cookies=cookies,
+                            timeout=timeout,
                             allow_redirects=allow_redirects, verify=False)
     except Exception as err:
         raise last_err if last_err is not None else err
+
+
+def _netease_account_status():
+    '''Check your MUSIC_U against NetEase, without leaking the cookie.
+
+    Returns {'configured', 'valid', 'vip', 'vip_type', 'nickname',
+    'user_id', 'message', 'fingerprint'}; nickname / user_id come from
+    NetEase itself, not from the cookie. A 301 / non-200 code means the
+    cookie expired or was never a login cookie — re-copy MUSIC_U from
+    music.163.com after logging in again.
+    '''
+    cookies = _netease_cookies()
+    fp = _netease_cookie_fingerprint()
+    base = {'configured': bool(cookies), 'valid': False, 'vip': False,
+            'vip_type': None, 'nickname': None, 'user_id': None,
+            'fingerprint': fp}
+    if not cookies:
+        return dict(base, message='未配置 NETEASE_MUSIC_U，网易云走默认共享 Cookie + 第三方解析')
+    try:
+        resp = _http_get('https://music.163.com/api/nuser/account/get',
+                         headers=NETEASE_HEADERS, cookies=cookies, timeout=10)
+        data = resp.json() if hasattr(resp, 'json') else {}
+    except Exception as err:
+        return dict(base, message=f'网易云账号接口请求失败：{type(err).__name__}')
+    if not isinstance(data, dict) or data.get('code') != 200:
+        code = data.get('code') if isinstance(data, dict) else None
+        return dict(base, message=f'Cookie 已失效或未登录（网易云返回 code={code}），请重新登录 music.163.com 后复制新的 MUSIC_U')
+    account = data.get('account') or {}
+    profile = data.get('profile') or {}
+    user_id = account.get('id') or profile.get('userId')
+    # code 200 alone is not proof of login: NetEase answers 200 with an
+    # empty account for an anonymous / bogus cookie too. Only a returned
+    # user id means this MUSIC_U is a real login.
+    if not user_id:
+        return dict(base, message='Cookie 未登录（网易云没有返回账号），请重新登录 music.163.com 后复制新的 MUSIC_U')
+    vip_type = account.get('vipType', profile.get('vipType'))
+    try:
+        vip_type = int(vip_type) if vip_type is not None else None
+    except (TypeError, ValueError):
+        vip_type = None
+    # NetEase vipType: 0 = none. Any non-zero value is a paid tier
+    # (11 is commonly 黑胶 VIP); do not hard-code a single value.
+    return dict(base, valid=True, vip=bool(vip_type),
+                vip_type=vip_type,
+                nickname=profile.get('nickname') or account.get('userName'),
+                user_id=user_id,
+                message='已登录' + ('，VIP 有效' if vip_type else '，当前账号不是 VIP'))
 
 
 # ---------- netease ----------
@@ -646,13 +789,20 @@ def _follow_short(url, tries=2):
 
 
 def _netease_from_id(pid):
-    '''Return (playlist_name, [{'title','artist'}...]) for a public netease id.'''
+    '''Return (playlist_name, [{'title','artist'}...]) for a netease id.
+
+    v4.4: when NETEASE_MUSIC_U is set, the playlist detail calls carry your
+    MUSIC_U, so private playlists / 「我喜欢的音乐」 can be read too.
+    Without it the calls are anonymous, as before.
+    '''
     global NETEASE_LAST_ERR
     NETEASE_LAST_ERR = ''
     name, entries = '', []
+    _vip_cookies = _netease_cookies() or None
     try:
         detail = _http_get(f'https://music.163.com/api/v6/playlist/detail?id={pid}&n=1000',
-                           headers=NETEASE_HEADERS, timeout=15).json()
+                           headers=NETEASE_HEADERS, cookies=_vip_cookies,
+                           timeout=15).json()
         code = detail.get('code')
         pl = detail.get('playlist') or {}
         if code not in (200, None):
@@ -673,7 +823,8 @@ def _netease_from_id(pid):
                 batch = ids[i:i + 200]
                 payload = _http_get(
                     'https://music.163.com/api/song/detail?ids=' + json.dumps(batch),
-                    headers=NETEASE_HEADERS, timeout=15).json()
+                    headers=NETEASE_HEADERS, cookies=_vip_cookies,
+                    timeout=15).json()
                 for s in payload.get('songs') or []:
                     entries.append({'title': s.get('name') or '',
                                     'artist': '/'.join(a.get('name', '')
@@ -1478,7 +1629,26 @@ def api_sources():
              'site': cfg['site'], 'reason': cfg['reason']}
             for sid, cfg in UNAVAILABLE_SOURCES.items()
         ],
+        # v4.4: only whether a VIP cookie is configured (and its safe
+        # fingerprint), never the cookie itself.
+        'netease_vip': {'configured': bool(_netease_cookies()),
+                        'fingerprint': _netease_cookie_fingerprint()},
     })
+
+
+@app.route('/api/netease/status')
+def api_netease_status():
+    '''GET /api/netease/status — is your NetEase VIP wired up?
+
+    No auth beyond the app's own login (see before_request). Response
+    never contains the cookie, only configured / valid / vip / vip_type /
+    nickname / fingerprint. Use it after setting NETEASE_MUSIC_U and
+    restarting: configured=true + valid=true + vip=true means the VIP
+    path is live. configured=false means the old behaviour (shared
+    default cookie + third-party resolvers). valid=false means the
+    cookie expired — re-copy MUSIC_U from music.163.com.
+    '''
+    return jsonify(_netease_account_status())
 
 
 @app.route('/api/search')
@@ -1531,7 +1701,7 @@ def api_playlist_import():
 
     # v4.3: sources are auto-selected server-side; a client-supplied list
     # (old UI / old clients) is ignored.
-    sources = _auto_sources(MATCH_SOURCES)
+    sources = _auto_sources(_match_sources())
 
     # duplicate import: this playlist is already in the account's history
     # with the same tracks — do not create a job or re-run matching; open
@@ -1730,7 +1900,7 @@ def _new_resolve_job(track_id, row):
             fresh = _match_entry(
                 {'title': row['title'], 'artist': row['artist'],
                  'duration_ms': row['duration_ms']},
-                _auto_sources(MATCH_SOURCES),
+                _auto_sources(_match_sources()),
                 playlist=row.get('playlist'), use_library=False,
                 global_timeout=30)
             if fresh:
@@ -1784,7 +1954,7 @@ def _library_play_song(row):
     fresh = _match_entry(
         {'title': row['title'], 'artist': row['artist'],
          'duration_ms': row['duration_ms']},
-        _auto_sources(MATCH_SOURCES),
+        _auto_sources(_match_sources()),
         playlist=row.get('playlist'), use_library=False, global_timeout=8.0)
     if fresh:
         song, source = fresh
@@ -1875,7 +2045,7 @@ def api_playlist_rematch(pid):
     if not row:
         return jsonify({'error': 'not found'}), 404
     entries = row['entries'] or []
-    sources = _auto_sources(MATCH_SOURCES)
+    sources = _auto_sources(_match_sources())
     job_id = uuid.uuid4().hex[:12]
     job = {
         'id': job_id,
