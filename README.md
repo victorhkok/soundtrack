@@ -63,6 +63,14 @@ v4.4 有个顺序问题：每首歌先跑第三方解析站（海外出口约 22
 
 **验证结论（2026-12-09，ir4c 实测）：畅听版身份本身拿不到 VIP 音质，必须登录。** 搜索修好后，不带任何 cookies 调官方拿链接接口 `/v5/url`，四个档位（viper_clear / flac / 320 / 128）全部返回 `errcode 20028, status 0`（本次请求需要验证），连 128k 都不给。所以酷狗的 token 不是“锦上添花”，而是“没有它一条都播不了”——下一步要接 `token` + `userid`（见 v5.1 计划）。第三方解析器在海外出口也基本不通，5 首歌全军覆没。
 
+### v5.1：酷狗 token 接上了（手机号验证码登录）
+
+拿 token 的过程：畅听版没有扫码入口，微信扫码的二维码 2–3 分钟就过期（聊天里一来一回就超时，两次都没扫上）。最后用手机号验证码登录拿到的：先调 `captcha_sent` 发验证码，再调 `login_cellphone` 换 token + userid（用的是 KuGouMusicApi 的接口，`platform=lite`，appid 3116）。token 对应的 userid 核对过，跟畅听版里那个账号一致。
+
+**但 token 不是万能的（实测结论）：** 账号本身不是 VIP（vip_type=0），带 token 调 `/v5/url` 不再报 20028，但 VIP 歌（比如稻香）返回 status 2、`fail_process ['pkg', 'buy']`，没有播放链接——token 只是把门打开，VIP 音质还得账号本身是 VIP。非 VIP 的歌用 token 能播。第三方解析器在海外出口基本不通，所以 VIP 歌目前还是拿不到。
+
+接线方式跟网易云一样：`.env` 里填 `KUGOU_TOKEN` + `KUGOU_USERID`（或整串 `KUGOU_COOKIES="token=xxx; userid=123"`），只传给 KugouMusicClient。`/api/kugou/status` 能查 token 是否有效、账号能不能拿 VIP 音质。token 约 2 个月过期，过期后重新手机验证码登录拿新的。酷狗暂不加入歌单匹配源（VIP 歌基本返回 0，加进去只会拖慢匹配）。
+
 注意两点：`MUSIC_U` 是登录凭证，相当于密码，过期或退出登录后要重新复制；如果服务器出口在海外，网易云官方接口仍可能因地区锁返回空或试听，先用一首 VIP 歌实测再定。
 
 ## 登录页（v4.1）
