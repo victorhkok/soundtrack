@@ -21,6 +21,12 @@ services:
       # 不填时行为不变，走默认共享 Cookie + 第三方解析。
       NETEASE_MUSIC_U: ${NETEASE_MUSIC_U:-}
       NETEASE_COOKIES: ${NETEASE_COOKIES:-}
+      # v5.1 酷狗畅听版 token：填你自己的 token + userid（见 .env.example）。
+      # 只在服务器 .env 里写，不进 Git；改完要 docker compose up -d 重启。
+      # 不填时行为不变，走默认畅听版身份 + 第三方解析（官方接口返回 20028）。
+      KUGOU_TOKEN: ${KUGOU_TOKEN:-}
+      KUGOU_USERID: ${KUGOU_USERID:-}
+      KUGOU_COOKIES: ${KUGOU_COOKIES:-}
     volumes:
       # 左边是宿主机目录，右边是容器内下载目录；删容器不会丢歌
       - ./downloads:/app/downloads
