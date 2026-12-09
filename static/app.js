@@ -348,6 +348,11 @@ function syncPlayIcon(playing) {
 
 /* time + seek */
 audio.addEventListener('loadedmetadata', () => { $('#durTime').textContent = fmt(audio.duration); $('#lyrDur').textContent = fmt(audio.duration); });
+// v4.9: while the player waits for data (e.g. a stale link is being
+// re-resolved, ~2s) the time sat at 0:00 with no feedback and looked
+// broken — say so instead, and restore the duration once it plays.
+audio.addEventListener('waiting', () => { $('#durTime').textContent = '加载中…'; });
+audio.addEventListener('playing', () => { if (isFinite(audio.duration)) $('#durTime').textContent = fmt(audio.duration); });
 audio.addEventListener('timeupdate', () => {
   const d = audio.duration || 0, c = audio.currentTime || 0;
   $('#curTime').textContent = fmt(c);
@@ -1163,8 +1168,12 @@ function hideLibrary() {
 }
 
 $('#libBtn').onclick = showLibrary;
-$('#logoutBtn').onclick = async () => {
-  try { await fetch('/api/logout', { method: 'POST' }); } catch { /* ignore */ }
+$('#logoutBtn').onclick = () => {
+  // v4.9: don't await the server — navigate at once. Awaiting the POST
+  // stalled the button for seconds whenever search/match streams and the
+  // audio proxy held the browser's per-host connections; keepalive lets
+  // the POST still complete as the page unloads.
+  try { fetch('/api/logout', { method: 'POST', keepalive: true }).catch(() => {}); } catch { /* ignore */ }
   location.href = '/login';
 };
 $('#libClose').onclick = hideLibrary;

@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "4.8"
+VERSION = "4.9"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -2301,9 +2301,19 @@ def _refresh_entry(entry):
     # left out the one source that is fast and reliable from this egress,
     # so a stale link often could not be re-resolved at all (and the
     # player answered 502) even though NetEase had the full track.
+    # v4.9: try NetEase alone first — its official EAPI answers in ~2s,
+    # while racing every source can take up to 10s and the player sits at
+    # 0:00 with no feedback meanwhile. Only if NetEase finds nothing do
+    # we fall back to the full race.
     sources = _auto_sources(_match_sources())
-    fresh = _match_entry({'title': title, 'artist': artist, 'duration_ms': 0},
-                         sources, per_source_timeout=10.0, use_library=False)
+    entry_data = {'title': title, 'artist': artist, 'duration_ms': 0}
+    fresh = None
+    if _netease_cookies() and 'NeteaseMusicClient' in sources:
+        fresh = _match_entry(entry_data, ['NeteaseMusicClient'],
+                             per_source_timeout=5.0, use_library=False)
+    if not fresh:
+        fresh = _match_entry(entry_data, sources,
+                             per_source_timeout=10.0, use_library=False)
     if not fresh:
         return False
     new_song, source = fresh
