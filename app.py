@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "4.6"
+VERSION = "4.7"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -2251,9 +2251,12 @@ def _refresh_entry(entry):
     artist = getattr(song, 'singers', '') or ''
     if not title:
         return False
-    sources = [s for s in ['JBSouMusicClient', 'MiguMusicClient',
-                           'BodianMusicClient', 'TuneHubMusicClient']
-               if s in SUPPORTED_SOURCES]
+    # v4.7: use the same source list as the match race, including NetEase
+    # when the VIP cookie is set. The old hardcoded aggregator-only list
+    # left out the one source that is fast and reliable from this egress,
+    # so a stale link often could not be re-resolved at all (and the
+    # player answered 502) even though NetEase had the full track.
+    sources = _auto_sources(_match_sources())
     fresh = _match_entry({'title': title, 'artist': artist, 'duration_ms': 0},
                          sources, per_source_timeout=10.0, use_library=False)
     if not fresh:
