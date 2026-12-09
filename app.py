@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "5.0"
+VERSION = "5.1"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -168,6 +168,107 @@ def _netease_cookie_fingerprint():
     if not cookies.get('MUSIC_U'):
         return None
     return hashlib.sha256(cookies['MUSIC_U'].encode()).hexdigest()[:8]
+
+
+# ---------------------------------------------------------------------------
+# Kugou (酷狗畅听版 token) — v5.1
+# ---------------------------------------------------------------------------
+# Your own Kugou lite token, used ONLY via env var, never hardcoded and
+# never committed:
+#   KUGOU_TOKEN=<token from a Kugou login>
+#   KUGOU_USERID=<userid, e.g. 43811982>
+#   KUGOU_COOKIES="token=xxx; userid=123"   (full cookie string, optional)
+# KUGOU_COOKIES takes precedence when both are set.
+#
+# How the token was obtained (2026-12-09): the lite app (畅听版) has no
+# QR-scan entry, and the WeChat QR code expires in ~2-3 minutes, too
+# short for a chat round-trip (expired twice). Phone + SMS code login
+# worked: send a code with the KuGouMusicApi captcha_sent module, then
+# login_cellphone exchanges it for token + userid. The token is for the
+# lite platform (platform=lite, appid 3116) and was verified to belong to
+# the user's 畅听版 account (userid matched).
+#
+# What the token does and does NOT do (verified 2026-12-09 on ir4c):
+#   * without a token, official /v5/url answers errcode 20028 for every
+#     quality ("本次请求需要验证") — nothing plays at all;
+#   * with the token, the gate opens (no more 20028) but the account is
+#     free (vip_type=0), so VIP-gated songs answer status 2 with
+#     fail_process ['pkg', 'buy'] and no URL — the token alone does NOT
+#     buy VIP quality. Non-VIP songs can still play through it.
+#   * third-party resolvers stay as a fallback (they are mostly
+#     unreachable from overseas egress, so Kugou usually yields nothing
+#     for VIP songs — that is an account/egress limit, not a bug).
+# The token is a login credential: never log it, never return it from any
+# API, never put it in the repo. Only a sha256 fingerprint prefix is ever
+# exposed. Kugou tokens last ~2 months; refresh with the /v5/login_by_token
+# flow (KuGouMusicApi refreshToken) when /api/kugou/status says invalid.
+# Restart after changing it: ClientManager caches the Kugou client.
+def _kugou_cookies():
+    '''Your Kugou cookies as a dict, or {} when not configured.'''
+    full = _parse_cookie_string(os.environ.get('KUGOU_COOKIES') or '')
+    if full.get('token') and full.get('userid'):
+        return {'token': full['token'], 'userid': full['userid']}
+    token = (os.environ.get('KUGOU_TOKEN') or '').strip()
+    userid = (os.environ.get('KUGOU_USERID') or '').strip()
+    if token and userid:
+        return {'token': token, 'userid': userid}
+    return {}
+
+
+def _kugou_cookie_fingerprint():
+    '''First 8 hex of sha256(token); safe to show in logs/status.'''
+    cookies = _kugou_cookies()
+    if not cookies.get('token'):
+        return None
+    return hashlib.sha256(cookies['token'].encode()).hexdigest()[:8]
+
+
+# 稻香 (Jay Chou) — a VIP-gated song, used only as a probe for the status
+# endpoint. The probe never plays it; it only reads what /v5/url answers.
+_KUGOU_PROBE_HASH = '8909e1809908cd8e3bf6cf85d98b93f0'
+
+
+def _kugou_account_status():
+    '''Check your Kugou token against the official /v5/url, without leaking it.
+
+    Returns {'configured', 'valid', 'can_play_vip', 'user_id',
+    'fingerprint', 'message'}. valid means the token was accepted
+    (no errcode 20028). can_play_vip means /v5/url actually returned a
+    playable FLAC URL for the probe song — a free account answers
+    status 2 / fail_process ['pkg', 'buy'] instead, which is valid but
+    not VIP. Re-login (phone + SMS code) when valid is False.
+    '''
+    cookies = _kugou_cookies()
+    fp = _kugou_cookie_fingerprint()
+    base = {'configured': bool(cookies), 'valid': False, 'can_play_vip': False,
+            'user_id': cookies.get('userid') if cookies else None,
+            'fingerprint': fp}
+    if not cookies:
+        return dict(base, message='未配置 KUGOU_TOKEN，酷狗走默认身份 + 第三方解析（官方接口会返回 20028）')
+    try:
+        from musicdl.modules.utils.kugouutils import KugouMusicClientUtils
+        client = MANAGER.client('KugouMusicClient')
+        result = KugouMusicClientUtils.getsongurl(
+            client.session, hash_value=_KUGOU_PROBE_HASH, quality='flac',
+            cookies=dict(cookies))
+    except Exception as err:
+        return dict(base, message=f'酷狗官方接口请求失败：{type(err).__name__}')
+    if not isinstance(result, dict):
+        return dict(base, message='酷狗官方接口返回异常，请稍后重试')
+    if result.get('errcode') == 20028:
+        return dict(base, message='Token 已失效（官方返回 20028，需要验证），请重新登录拿新的 token')
+    url = result.get('url') or result.get('backupUrl') or ''
+    if isinstance(url, (list, tuple)):
+        url = url[0] if url else ''
+    if isinstance(url, str) and url.startswith('http'):
+        return dict(base, valid=True, can_play_vip=True,
+                    message='Token 有效，且该账号能拿到 VIP 音质（FLAC）')
+    fail = result.get('fail_process') or []
+    if result.get('status') == 2 or 'pkg' in fail or 'buy' in fail:
+        return dict(base, valid=True,
+                    message='Token 有效，但该账号不是 VIP（官方返回“需要购买套餐”），VIP 歌拿不到完整音质，非 VIP 歌仍可播')
+    return dict(base, valid=True,
+                message=f'Token 有效，但本次探针未返回播放链接（status={result.get("status")}），请换首歌再试')
 
 # All 57 clients musicdl registers, minus the ones that cannot run without extra
 # credentials (they raise on __init__, so they must never be built blindly).
@@ -395,6 +496,19 @@ class ClientManager:
                     'default_search_cookies': dict(_vip),
                     'default_parse_cookies': dict(_vip),
                     'default_download_cookies': dict(_vip),
+                })
+        # v5.1 Kugou token: only KugouMusicClient gets your token + userid,
+        # and only when KUGOU_TOKEN / KUGOU_USERID (or KUGOU_COOKIES) is
+        # set. musicdl then sends your token to the official /v5/url
+        # instead of failing with errcode 20028. No token -> behaviour
+        # unchanged (default lite identity + third-party resolvers).
+        if source == 'KugouMusicClient':
+            _kg = _kugou_cookies()
+            if _kg:
+                cfg[source].update({
+                    'default_search_cookies': dict(_kg),
+                    'default_parse_cookies': dict(_kg),
+                    'default_download_cookies': dict(_kg),
                 })
         mc = musicdl.MusicClient(music_sources=[source], init_music_clients_cfg=cfg)
         return mc.music_clients[source]
@@ -1678,6 +1792,9 @@ def api_sources():
         # fingerprint), never the cookie itself.
         'netease_vip': {'configured': bool(_netease_cookies()),
                         'fingerprint': _netease_cookie_fingerprint()},
+        # v5.1: same for the Kugou token.
+        'kugou': {'configured': bool(_kugou_cookies()),
+                  'fingerprint': _kugou_cookie_fingerprint()},
     })
 
 
@@ -1694,6 +1811,22 @@ def api_netease_status():
     cookie expired — re-copy MUSIC_U from music.163.com.
     '''
     return jsonify(_netease_account_status())
+
+
+@app.route('/api/kugou/status')
+def api_kugou_status():
+    '''GET /api/kugou/status — is your Kugou token wired up?
+
+    No auth beyond the app's own login (see before_request). Response
+    never contains the token, only configured / valid / can_play_vip /
+    user_id / fingerprint. Use it after setting KUGOU_TOKEN and
+    KUGOU_USERID and restarting: configured=true + valid=true means the
+    token is accepted. can_play_vip=false on a free account is expected
+    (the account is not VIP); the token still unlocks the official API
+    for non-VIP songs. valid=false means the token expired — re-login
+    (phone + SMS code) for a new one.
+    '''
+    return jsonify(_kugou_account_status())
 
 
 @app.route('/api/search')
