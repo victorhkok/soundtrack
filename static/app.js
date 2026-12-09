@@ -701,7 +701,7 @@ let dlCount = 0;
 const fab = document.createElement('button');
 fab.className = 'dl-fab'; fab.title = '下载列表';
 fab.innerHTML = `${ICON_DL}<span class="badge">0</span>`;
-fab.onclick = () => { $('#dlDrawer').classList.toggle('open'); $('#lyricsPanel').classList.remove('open'); };
+fab.onclick = () => { loadDlHistory(); $('#dlDrawer').classList.toggle('open'); $('#lyricsPanel').classList.remove('open'); };
 document.body.appendChild(fab);
 $('#dlClose').onclick = () => $('#dlDrawer').classList.remove('open');
 
@@ -734,6 +734,49 @@ function addDlItem(t) {
   list.prepend(li);
   dlCount++; fab.classList.add('has'); fab.querySelector('.badge').textContent = dlCount;
   return li;
+}
+
+let dlHistoryLoaded = false;
+const _dlShown = new Set();
+function ensureDlEmpty() {
+  const list = $('#dlList');
+  if (!list.querySelector('.dl-item') && !list.querySelector('.dl-empty')) {
+    const li = document.createElement('li');
+    li.className = 'dl-empty';
+    li.textContent = '还没有下载，点击歌曲右侧的下载图标开始下载';
+    list.appendChild(li);
+  }
+}
+async function loadDlHistory() {
+  // v4.2: the drawer used to be fed only from in-memory state, so it was
+  // blank after a refresh. Load files already on disk; if there are none,
+  // keep the empty state instead of a blank panel.
+  if (dlHistoryLoaded) { ensureDlEmpty(); return; }
+  dlHistoryLoaded = true;
+  try {
+    const res = await fetch('/api/downloads').then(r => r.json());
+    (res.downloads || []).forEach(d => {
+      const key = d.source + '/' + d.name;
+      if (_dlShown.has(key)) return;
+      _dlShown.add(key);
+      const list = $('#dlList');
+      const empty = list.querySelector('.dl-empty'); if (empty) empty.remove();
+      const li = document.createElement('li');
+      li.className = 'dl-item done';
+      li.innerHTML = `
+        <div class="dl-name">${esc(d.name)}</div>
+        <div class="dl-bar"><i style="width:100%"></i></div>
+        <div class="dl-stat"><span class="prog">${mb(d.size)}</span><span class="s">完成</span></div>`;
+      const a = document.createElement('a');
+      a.className = 'dl-save';
+      a.href = `/api/downloads/file/${encodeURIComponent(d.source)}/${encodeURIComponent(d.name)}`;
+      a.textContent = '↓ 保存到本地';
+      a.setAttribute('download', '');
+      li.appendChild(a);
+      list.appendChild(li);
+    });
+  } catch { /* history is best-effort; the empty state stays */ }
+  ensureDlEmpty();
 }
 
 function trackDownload(id, item, btn) {

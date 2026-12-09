@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "4.1"
+VERSION = "4.2"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -1133,35 +1133,45 @@ def run_download(download_id, token):
     fname = f"{_safe_name(str(song.song_name))} - {_safe_name(str(song.singers))}.{ext}"
     path = os.path.join(sub, fname)
 
+    resp = None
     try:
-        with _upstream_get(url, headers=entry['headers'], cookies=entry['cookies'],
-                           stream=True, timeout=(10, 30)) as resp:
-            resp.raise_for_status()
-            total = int(float(resp.headers.get('Content-Length', 0) or 0))
-            if total <= 0:
-                total = int(getattr(song, 'file_size_bytes', 0) or 0)
-            _set_dl(download_id, status='downloading', total=total, downloaded=0,
-                    name=fname, path=path)
-            done = 0
-            last = time.time()
-            last_bytes = 0
-            tmp = path + '.part'
-            with open(tmp, 'wb') as fp:
-                for chunk in resp.iter_content(chunk_size=256 * 1024):
-                    if not chunk:
-                        continue
-                    fp.write(chunk)
-                    done += len(chunk)
-                    now = time.time()
-                    if now - last >= 0.25:
-                        speed = (done - last_bytes) / (now - last)
-                        _set_dl(download_id, downloaded=done, total=total, speed=speed)
-                        last, last_bytes = now, done
-            os.replace(tmp, path)
-            _set_dl(download_id, status='done', downloaded=done,
-                    total=total or done, speed=0, name=fname, path=path)
+        resp = _upstream_get(url, headers=entry['headers'], cookies=entry['cookies'],
+                           stream=True, timeout=(10, 30))
+        # v4.2: curl_cffi Response has no context-manager protocol, so the
+        # old `with _upstream_get(...) as resp:` failed instantly whenever
+        # the curl_cffi path succeeded. Plain assignment + explicit close.
+        resp.raise_for_status()
+        total = int(float(resp.headers.get('Content-Length', 0) or 0))
+        if total <= 0:
+            total = int(getattr(song, 'file_size_bytes', 0) or 0)
+        _set_dl(download_id, status='downloading', total=total, downloaded=0,
+                name=fname, path=path)
+        done = 0
+        last = time.time()
+        last_bytes = 0
+        tmp = path + '.part'
+        with open(tmp, 'wb') as fp:
+            for chunk in resp.iter_content(chunk_size=256 * 1024):
+                if not chunk:
+                    continue
+                fp.write(chunk)
+                done += len(chunk)
+                now = time.time()
+                if now - last >= 0.25:
+                    speed = (done - last_bytes) / (now - last)
+                    _set_dl(download_id, downloaded=done, total=total, speed=speed)
+                    last, last_bytes = now, done
+        os.replace(tmp, path)
+        _set_dl(download_id, status='done', downloaded=done,
+                total=total or done, speed=0, name=fname, path=path)
     except Exception as err:
         _set_dl(download_id, status='error', message=str(err))
+    finally:
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
 
 
 def _set_dl(download_id, **fields):
@@ -2132,6 +2142,45 @@ def api_file(download_id):
         return 'not ready', 404
     path = rec['path']
     return send_from_directory(os.path.dirname(path), os.path.basename(path), as_attachment=True)
+
+
+@app.route('/api/downloads')
+def api_downloads():
+    """List audio files already downloaded to disk (survives restart/reload).
+
+    v4.2: the download drawer used to be fed only from in-memory state, so
+    it was blank after a refresh even when files were on disk. The drawer
+    now loads this list when it opens.
+    """
+    items = []
+    try:
+        for source in sorted(os.listdir(DOWNLOAD_DIR)):
+            sub = os.path.join(DOWNLOAD_DIR, source)
+            if not os.path.isdir(sub):
+                continue
+            for name in os.listdir(sub):
+                if name.endswith('.part'):
+                    continue
+                path = os.path.join(sub, name)
+                if not os.path.isfile(path):
+                    continue
+                items.append({'source': source, 'name': name,
+                              'size': os.path.getsize(path),
+                              'mtime': int(os.path.getmtime(path))})
+    except FileNotFoundError:
+        pass
+    items.sort(key=lambda x: -x['mtime'])
+    return jsonify({'downloads': items[:100]})
+
+
+@app.route('/api/downloads/file/<source>/<path:name>')
+def api_downloads_file(source, name):
+    """Serve a previously downloaded file. v4.2."""
+    base = os.path.realpath(os.path.join(DOWNLOAD_DIR, source))
+    root = os.path.realpath(DOWNLOAD_DIR)
+    if os.path.commonpath([base, root]) != root:
+        return 'not found', 404
+    return send_from_directory(base, name, as_attachment=True)
 
 
 if __name__ == '__main__':
