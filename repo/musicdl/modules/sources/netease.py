@@ -630,12 +630,13 @@ class NeteaseMusicClient(BaseMusicClient):
         # custom cookie is set, so a VIP official-API failure left no
         # fallback at all. That early return is removed on purpose: the
         # third-party resolvers below are kept as a fallback and only use
-        # the song id (no VIP cookie is sent to them). Call order in
-        # _search / parseplaylist is third-party first, then official
-        # EAPI in _parsewithofficialapiv1; the official result wins when
-        # it is valid / higher quality, otherwise the third-party result
-        # is kept (see _parsewithofficialapiv1's final fallback to
-        # song_info_flac). So: VIP first, other interfaces if VIP fails.
+        # the song id (no VIP cookie is sent to them).
+        # Soundtrack v4.5: _search now calls the official EAPI FIRST when a
+        # VIP cookie is set (fast, full quality), and only calls this
+        # function if official yields no valid URL — the old
+        # third-party-first order took ~22s/song from overseas egress and
+        # blew the match race's 6s per-source budget. Without a custom
+        # cookie the order is unchanged (third-party first, then official).
         l1_parser_funcs = [self._parsewithtmetuapi, self._parsewithxuanluogeapi, self._parsewithkangqiovoapi, self._parsewithchkszapi, self._parsewithznnuapi, self._parsewithxiaoqinapi, self._parsewithvincentzyu233api, self._parsewithbileizhenapi, self._parsewithjfjtapi, ] # svip
         l2_parser_funcs = [self._parsewithxunjinluapi, self._parsewithbugpkapi, self._parsewithxingmianapi, self._parsewithrrvennapi, self._parsewithhaitangwapi, self._parsewithguyueiapi, self._parsewithcunyuapi, ] # svip, but unstable accounts
         l3_parser_funcs = [self._parsewithnanorockyapi, self._parsewithyutangxiaowuapi, self._parsewithcocodownloaderapi, self._parsewithffapi, self._parsewithgdstudioapi, self._parsewithqjqqapi, self._parsewithbyfunsapi, self._parsewithxiaotapi, self._parsewithxcvtsapi, self._parsewithxianyuwapi, self._parsewithlzmhhhapi, ] # vip
@@ -695,17 +696,39 @@ class NeteaseMusicClient(BaseMusicClient):
         try:
             # --search results
             (resp := self.post(search_url, **search_meta, **request_overrides)).raise_for_status()
-            for search_result_idx, search_result in enumerate(resp2json(resp)['result']['songs']):
+            # Soundtrack v4.5: NetEase sometimes answers with an error
+            # payload that has no 'result' (e.g. code 460). Indexing it
+            # raised TypeError and zeroed the whole page; treat it as an
+            # empty page instead so the other sources can still answer.
+            _songs = ((resp2json(resp) or {}).get('result') or {}).get('songs') or []
+            for search_result_idx, search_result in enumerate(_songs):
                 # --update progress
                 progress.update(task_id, description=f'{self.source}._search >>> Start to process the {search_result_idx+1}th search result on page {page_no}', completed=search_result_idx+1, total=search_result_idx+1)
                 # --init song info
                 song_info = SongInfo(source=self.source, raw_data={'search': search_result, 'download': {}, 'lyric': {}, 'quality': MUSIC_QUALITIES[-1]})
-                # --parse with third part apis
-                song_info_flac = self._parsewiththirdpartapis(search_result=search_result, request_overrides=request_overrides)
-                # --parse with official apis
-                with suppress(Exception): song_info = self._parsewithofficialapiv1(search_result=search_result, song_info_flac=song_info_flac, lossless_quality_is_sufficient=lossless_quality_is_sufficient, request_overrides=request_overrides)
-                # --append to song_infos
-                if (song_info := song_info if song_info.with_valid_download_url else song_info_flac).with_valid_download_url: song_infos.append(song_info)
+                if not lossless_quality_is_sufficient:
+                    # Soundtrack v4.5: a custom VIP cookie is set, so the
+                    # official EAPI goes FIRST. It is fast (~2s) and returns
+                    # the full VIP-quality URL, while the third-party
+                    # resolvers take ~22s per song from overseas egress and
+                    # blow the match race's 6s per-source budget — with the
+                    # old third-party-first order NetEase never produced a
+                    # match at all and playlists fell back to preview-only
+                    # clips from other sources. Third-party resolvers run
+                    # only if official yields no valid URL.
+                    with suppress(Exception): song_info = self._parsewithofficialapiv1(search_result=search_result, song_info_flac=None, lossless_quality_is_sufficient=lossless_quality_is_sufficient, request_overrides=request_overrides)
+                    if song_info is not None and song_info.with_valid_download_url:
+                        song_infos.append(song_info)
+                    else:
+                        song_info_flac = self._parsewiththirdpartapis(search_result=search_result, request_overrides=request_overrides)
+                        if song_info_flac.with_valid_download_url: song_infos.append(song_info_flac)
+                else:
+                    # --parse with third part apis
+                    song_info_flac = self._parsewiththirdpartapis(search_result=search_result, request_overrides=request_overrides)
+                    # --parse with official apis
+                    with suppress(Exception): song_info = self._parsewithofficialapiv1(search_result=search_result, song_info_flac=song_info_flac, lossless_quality_is_sufficient=lossless_quality_is_sufficient, request_overrides=request_overrides)
+                    # --append to song_infos
+                    if (song_info := song_info if song_info.with_valid_download_url else song_info_flac).with_valid_download_url: song_infos.append(song_info)
                 # --judgement for search_size
                 if self.strict_limit_search_size_per_page and len(song_infos) >= self.search_size_per_page: break
             # --update progress

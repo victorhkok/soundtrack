@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test NetEase VIP wiring (v4.4) without a real VIP cookie.
+"""Test NetEase VIP wiring (v4.4/v4.5) without a real VIP cookie.
 
 Run from the repo root:
     python3 tools/test_netease_vip.py
@@ -11,6 +11,10 @@ What it checks, in order:
      an empty SongInfo. It must still call the third-party parsers
      (here stubbed to return a valid track), so an official-API failure
      still yields audio from another interface.
+  2c. v4.5 ordering: with a VIP cookie, _search calls the official EAPI
+     FIRST and skips third-party resolvers when official succeeds;
+     third-party runs only when official yields nothing. A search
+     payload without 'result' is an empty page, not a crash.
   3. Official-first ordering is preserved: _parsewithofficialapiv1()
      is still the path that runs after the third-party result, and when
      it returns no usable URL the third-party result is kept.
@@ -26,8 +30,11 @@ No real MUSIC_U is needed and none is sent to the network except the
 deliberately fake value in test 4, which NetEase rejects. Do not paste
 your real cookie into this file.
 """
+import json
 import os
 import sys
+
+import requests
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
@@ -88,6 +95,82 @@ def main():
     jb_client = appmod.MANAGER.client("JBSouMusicClient")
     check("VIP cookie does not leak to other sources",
           "MUSIC_U" not in (jb_client.default_cookies or {}))
+
+    # 2c. v4.5: with a VIP cookie, _search calls the official EAPI FIRST
+    # and skips the (slow) third-party resolvers when official succeeds;
+    # when official yields nothing, third-party still runs as fallback.
+    # Also: a search payload without 'result' is an empty page, not a crash.
+    song_dict = {"id": 123, "name": "Test", "ar": [{"name": "Tester"}],
+                 "al": {"name": "Album", "picUrl": ""}, "dt": 200000, "fee": 1}
+
+    # resp2json only accepts a real requests/curl_cffi Response, so the
+    # fake must be one (a plain stub would read as {} and skip the loop).
+    class _FakeSearchResp(requests.Response):
+        def __init__(self, data):
+            super().__init__()
+            self.status_code = 200
+            self._content = json.dumps(data).encode()
+
+    def _fake_song(url):
+        return SongInfo(source="NeteaseMusicClient",
+                        raw_data={"quality": "standard"},
+                        song_name="Test", singers="Tester", ext="mp3",
+                        download_url=url,
+                        download_url_status={"ok": True, "download_url": url})
+
+    calls = []
+    vip_client = appmod.MANAGER.client("NeteaseMusicClient")
+    _real_post = vip_client.post
+    _real_official = vip_client._parsewithofficialapiv1
+    _real_third = vip_client._parsewiththirdpartapis
+    try:
+        vip_client.post = lambda url, **k: _FakeSearchResp(
+            {"result": {"songs": [song_dict]}, "code": 200})
+
+        def _official_ok(*a, **k):
+            calls.append("official")
+            return _fake_song("https://example.com/official.mp3")
+
+        def _third_ok(*a, **k):
+            calls.append("third")
+            return _fake_song("https://example.com/third.mp3")
+
+        def _official_empty(*a, **k):
+            calls.append("official")
+            return SongInfo(source="NeteaseMusicClient", raw_data={"quality": "standard"})
+
+        vip_client._parsewithofficialapiv1 = _official_ok
+        vip_client._parsewiththirdpartapis = _third_ok
+        out = vip_client._search(keyword="Test",
+                                 search_url={"url": "https://example.com", "data": {}, "page": 1},
+                                 request_overrides={}, song_infos=[],
+                                 progress=appmod._NullProgress())
+        check("v4.5 VIP: official first, third-party skipped on success",
+              calls == ["official"] and len(out) == 1
+              and (out[0].download_url or "").endswith("official.mp3"),
+              f"calls={calls} n={len(out)}")
+        calls.clear()
+        vip_client._parsewithofficialapiv1 = _official_empty
+        out = vip_client._search(keyword="Test",
+                                 search_url={"url": "https://example.com", "data": {}, "page": 1},
+                                 request_overrides={}, song_infos=[],
+                                 progress=appmod._NullProgress())
+        check("v4.5 VIP: third-party runs when official yields nothing",
+              calls == ["official", "third"] and len(out) == 1
+              and (out[0].download_url or "").endswith("third.mp3"),
+              f"calls={calls} n={len(out)}")
+        calls.clear()
+        vip_client.post = lambda url, **k: _FakeSearchResp({"code": 460})
+        out = vip_client._search(keyword="Test",
+                                 search_url={"url": "https://example.com", "data": {}, "page": 1},
+                                 request_overrides={}, song_infos=[],
+                                 progress=appmod._NullProgress())
+        check("v4.5: error payload without result -> empty, no raise",
+              out == [] and calls == [], f"out={out} calls={calls}")
+    finally:
+        vip_client.post = _real_post
+        vip_client._parsewithofficialapiv1 = _real_official
+        vip_client._parsewiththirdpartapis = _real_third
 
     # 3. official failure -> third-party kept (unit-level: _parsewithofficialapiv1
     # returns the flac fallback when its own EAPI calls yield nothing).
