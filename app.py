@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "4.2"
+VERSION = "4.3"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -189,6 +189,82 @@ UNAVAILABLE_SOURCES = {
 
 SOURCE_ORDER = list(SUPPORTED_SOURCES.keys())
 
+# ---------------------------------------------------------------------------
+# v4.3: automatic source selection — the user never picks a source and never
+# sees one. Two signals, both live, both in-memory only:
+#   * health learned from real traffic: per-source EMA of "time to a
+#     confident match" + recent success rate (a slow/failing source gets a
+#     shorter budget and sorts last);
+#   * request region from Cloudflare's CF-IPCountry header when the proxy
+#     supplies it (our Worker strips cf-* headers, so it is often absent —
+#     then the live latency race below is what adapts to the user's network).
+# The client IP itself is read transiently inside one request (to tell
+# loopback/private traffic apart) and is NEVER stored, logged or written
+# to the library. There is no IP database and no external lookup.
+# ---------------------------------------------------------------------------
+SOURCE_HEALTH = {}
+HEALTH_LOCK = threading.Lock()
+
+
+def _health_record(source, elapsed, ok):
+    with HEALTH_LOCK:
+        h = SOURCE_HEALTH.setdefault(source, {'ema': 8.0, 'ok': 0, 'n': 0})
+        h['ema'] = 0.7 * h['ema'] + 0.3 * elapsed
+        h['n'] += 1
+        if ok:
+            h['ok'] += 1
+
+
+def _health_score(source):
+    h = SOURCE_HEALTH.get(source)
+    if not h or h['n'] == 0:
+        return 8.0
+    rate = h['ok'] / h['n']
+    return h['ema'] + (0.0 if rate >= 0.5 else 6.0) + (0.0 if h['n'] >= 3 else 1.0)
+
+
+def _client_region():
+    ''''CN' when Cloudflare says the request comes from China, else None.
+    The IP itself is never stored or logged; only this coarse header value
+    is used, and only for this request.'''
+    try:
+        cc = (request.headers.get('CF-IPCountry') or '').strip().upper()
+        if cc:
+            return cc
+    except Exception:
+        pass
+    return None
+
+
+def _source_budget(source, region):
+    '''Wall-clock budget for one source in a match race. Mainland sources
+    get more time for CN requests, aggregators more time otherwise; a
+    source that has been slow lately gets a shorter leash.'''
+    group = SUPPORTED_SOURCES.get(source, {}).get('group')
+    if region == 'CN':
+        base = 12.0 if group == 'cn' else 8.0
+    else:
+        base = 12.0 if group == 'agg' else 6.0
+    if SOURCE_HEALTH.get(source, {}).get('ema', 8.0) > 10:
+        base = min(base, 7.0)
+    return max(4.0, base)
+
+
+def _auto_sources(candidates=None):
+    '''Order candidate sources by live health, region match second.'''
+    region = _client_region()
+    pool = [s for s in (candidates or list(SUPPORTED_SOURCES))
+            if s in SUPPORTED_SOURCES]
+    def key(s):
+        region_match = (region == 'CN') == (
+            SUPPORTED_SOURCES.get(s, {}).get('group') == 'cn')
+        return (_health_score(s), 0 if region_match else 1)
+    return sorted(pool, key=key)
+
+
+MATCH_SOURCES = ['JBSouMusicClient', 'MiguMusicClient',
+                 'BodianMusicClient', 'TuneHubMusicClient']
+
 SEARCH_SIZE_PER_SOURCE = 8       # how many tracks to try to resolve per source
 PER_SOURCE_TIMEOUT = 60          # seconds before a hanging source is abandoned
                                  # (aggregators that work from overseas egress,
@@ -301,8 +377,6 @@ def _track_payload(song_info, token):
     ext = s(song_info.ext).lower().lstrip('.')
     return {
         'token': token,
-        'source': SUPPORTED_SOURCES.get(s(song_info.source), {}).get('short', s(song_info.source)),
-        'source_label': SUPPORTED_SOURCES.get(s(song_info.source), {}).get('label', s(song_info.source)),
         'song_name': s(song_info.song_name) or '未知曲目',
         'singers': s(song_info.singers) or '未知艺人',
         'album': s(song_info.album),
@@ -885,31 +959,67 @@ def _is_lossless(song):
     return str(getattr(song, 'ext', '')).lower().lstrip('.') in LOSSLESS_EXTS
 
 
+def _search_source_once(source, keyword, entry, budget):
+    """One source, one bounded attempt: score results as they arrive.
+    Returns the best full / lossless / preview candidates seen in budget."""
+    t0 = time.time()
+    best = best_lq = best_pv = None
+    best_score = best_lq_score = best_pv_score = 0.0
+    try:
+        client = MANAGER.client(source)
+        urls = client._constructsearchurls(keyword=keyword, rule={}, request_overrides={})
+        if urls:
+            bucket = []
+            worker = threading.Thread(
+                target=_safe_search,
+                args=(client, keyword, urls[0], bucket, _NullProgress()),
+                daemon=True)
+            worker.start()
+            while time.time() - t0 < budget:
+                for song in list(bucket):
+                    score = _score_entry(entry, song)
+                    if _is_preview(song):
+                        if score > best_pv_score:
+                            best_pv_score, best_pv = score, (song, source)
+                    elif _is_lossless(song):
+                        if score > best_lq_score:
+                            best_lq_score, best_lq = score, (song, source)
+                    elif score > best_score:
+                        best_score, best = score, (song, source)
+                if best_score >= 0.95 or not worker.is_alive():
+                    break
+                time.sleep(0.25)
+    except Exception:
+        pass
+    elapsed = time.time() - t0
+    _health_record(source, elapsed, best_score >= 0.75 or best_lq_score >= 0.75)
+    return {'best': best, 'best_score': best_score,
+            'best_lq': best_lq, 'best_lq_score': best_lq_score,
+            'best_pv': best_pv, 'best_pv_score': best_pv_score,
+            'elapsed': elapsed}
+
+
 def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
-                 use_library=True):
-    '''Search each source in turn; stop as soon as a confident match appears.
+                 use_library=True, global_timeout=None):
+    """Match one playlist entry against the sources — in PARALLEL (v4.3).
 
-    Sources are tried in the order given: aggregators that work from an
-    overseas egress (JBSou) come first, mainland-direct sources (Migu…)
-    last — the latter are region-blocked for audio URLs here, so they
-    usually burn their whole timeout. 15s is a compromise: a slow but
-    working aggregator needs time to return its first parsed result.
-
-    The local library is checked first: a track matched before (or played
-    before) comes back without any network search, so a re-import or a
-    reconnect after a dropped stream replays the matched songs instantly.
-    Successful matches are saved to the library.'''
-    '''Search each source in turn; stop as soon as a confident match appears.'''
+    v4.2 tried sources one after another, each burning up to 15s: a
+    preview clip that had to be healed cost 4 x ~12s = ~50s of blocking,
+    which is also why the InstaBox proxy (~21s) cut the request off.
+    Now every candidate source runs at once and the first confident full
+    match (score >= 0.95) wins immediately; the wall clock is the fastest
+    source, not the sum. Budgets come from _source_budget (region + live
+    health), so a hanging source can no longer hold the whole match
+    hostage. The local library is still checked first, and a library hit
+    that is only a preview clip is still NOT a match — it stays the
+    last-resort fallback while the network race looks for a full one.
+    Successful matches are saved to the library."""
     key = (_norm(entry['title']), _norm(entry.get('artist', '')),
            int(entry.get('duration_ms') or 0))
     with CACHE_LOCK:
         if key in MATCH_CACHE:
             return MATCH_CACHE[key]
 
-    # A library hit that is only a preview clip is NOT a match — keep it as
-    # the last-resort fallback and keep searching the network for a full
-    # recording. (v4.0: previously the preview row was returned at once, so
-    # a re-import / replay could never heal to the full version.)
     lib_preview = None
     if use_library:
         try:
@@ -926,39 +1036,40 @@ def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
             pass
 
     keyword = f"{entry['title']} {entry.get('artist', '')}".strip()
-    best, best_score = None, 0.0
-    best_lq, best_lq_score = None, 0.0
-    best_pv, best_pv_score = None, 0.0
-    for source in sources:
-        try:
-            client = MANAGER.client(source)
-            urls = client._constructsearchurls(keyword=keyword, rule={}, request_overrides={})
-        except Exception:
-            continue
-        if not urls:
-            continue
-        bucket = []
-        worker = threading.Thread(target=_safe_search,
-                                  args=(client, keyword, urls[0], bucket, _NullProgress()),
-                                  daemon=True)
-        worker.start()
-        start = time.time()
-        while time.time() - start < per_source_timeout:
-            for song in list(bucket):
-                score = _score_entry(entry, song)
-                if _is_preview(song):
-                    # preview clip: never a "match" on its own — it only
-                    # counts if no full recording turns up anywhere
-                    if score > best_pv_score:
-                        best_pv_score, best_pv = score, (song, source)
-                elif _is_lossless(song):
-                    if score > best_lq_score:
-                        best_lq_score, best_lq = score, (song, source)
-                elif score > best_score:
-                    best_score, best = score, (song, source)
-            if best_score >= 0.95 or not worker.is_alive():
+    region = _client_region()
+    ordered = _auto_sources(sources)
+    budgets = {s: min(per_source_timeout, _source_budget(s, region))
+               for s in ordered}
+    deadline = time.time() + (global_timeout or max(budgets.values()))
+
+    from concurrent.futures import ThreadPoolExecutor
+    executor = ThreadPoolExecutor(max_workers=len(ordered))
+    futs = {executor.submit(_search_source_once, s, keyword, entry, budgets[s]): s
+            for s in ordered}
+    pending = set(futs)
+    best = best_lq = best_pv = None
+    best_score = best_lq_score = best_pv_score = 0.0
+    while pending and time.time() < deadline:
+        for fut in list(pending):
+            if not fut.done():
+                continue
+            pending.discard(fut)
+            try:
+                r = fut.result()
+            except Exception:
+                continue
+            if r['best_score'] > best_score:
+                best_score, best = r['best_score'], r['best']
+            if r['best_lq_score'] > best_lq_score:
+                best_lq_score, best_lq = r['best_lq_score'], r['best_lq']
+            if r['best_pv_score'] > best_pv_score:
+                best_pv_score, best_pv = r['best_pv_score'], r['best_pv']
+            if best_score >= 0.95:
+                pending.clear()
                 break
-            time.sleep(0.25)
+        if pending:
+            time.sleep(0.2)
+    executor.shutdown(wait=False, cancel_futures=True)
 
     # normal quality first; a lossless match is only the fallback when no
     # standard-quality version was found anywhere
@@ -1373,10 +1484,9 @@ def api_sources():
 @app.route('/api/search')
 def api_search():
     keyword = (request.args.get('q') or '').strip()
-    raw_sources = (request.args.get('sources') or '').strip()
-    sources = [s for s in raw_sources.split(',') if s in SUPPORTED_SOURCES]
-    if not sources:
-        sources = [s for s in SOURCE_ORDER if SUPPORTED_SOURCES[s]['default']]
+    # v4.3: sources are auto-selected server-side (live health + region);
+    # the client no longer sends a source list and the UI has no picker.
+    sources = _auto_sources()
     if not keyword:
         return jsonify({'error': '请输入搜索关键词'}), 400
 
@@ -1419,14 +1529,9 @@ def api_playlist_import():
         entries = entries[:cap]
         warnings.append(f'列表超过 {cap} 首，只导入前 {cap} 首')
 
-    wanted = data.get('sources') or []
-    sources = [s for s in wanted if s in SUPPORTED_SOURCES][:4]
-    if not sources:
-        # JBSou first: it is the aggregator that actually returns playable
-        # audio from this server's overseas egress (verified 2026-12-08);
-        # Migu/QQ/Kugou direct audio is region-blocked here (see README).
-        sources = ['JBSouMusicClient', 'MiguMusicClient', 'BodianMusicClient', 'TuneHubMusicClient']
-        sources = [s for s in sources if s in SUPPORTED_SOURCES]
+    # v4.3: sources are auto-selected server-side; a client-supplied list
+    # (old UI / old clients) is ignored.
+    sources = _auto_sources(MATCH_SOURCES)
 
     # duplicate import: this playlist is already in the account's history
     # with the same tracks — do not create a job or re-run matching; open
@@ -1567,8 +1672,8 @@ def api_library():
         offset = 0
     data = _library.list_tracks(q or None, limit=limit, offset=offset)
     for t in data['tracks']:
-        t['source_label'] = SUPPORTED_SOURCES.get(t['source'], {}).get(
-            'label', t['source'])
+        t.pop('source', None)
+        t.pop('source_label', None)
     return jsonify(data)
 
 
@@ -1590,55 +1695,105 @@ def api_library_cover(track_id):
         return '', 502
 
 
+# ---------------------------------------------------------------------------
+# v4.3: background resolve jobs. The slow part used to be synchronous:
+# playing a preview clip blocked the request while 4 sources were tried
+# one by one (~50s), and the InstaBox proxy cut the connection at ~21s.
+# Now the play endpoint answers in <3s whenever a stored link is alive
+# (preview included) and heals in the background; only when the stored
+# link is dead does it try one fast parallel pass (<=8s wall) and, if that
+# fails too, answer 202 with a job id — the frontend polls
+# GET /api/resolve/<job_id> with short requests, so no single request
+# ever lives long enough for the proxy to kill it.
+# ---------------------------------------------------------------------------
+RESOLVE_JOBS = {}
+RESOLVE_LOCK = threading.Lock()
+
+
+def _new_resolve_job(track_id, row):
+    """Start (or reuse) a background job that re-matches one library track
+    to a full recording. Returns the job id."""
+    with RESOLVE_LOCK:
+        for jid, job in RESOLVE_JOBS.items():
+            if job.get('track_id') == track_id and job.get('status') == 'resolving':
+                return jid
+        now = time.time()
+        for jid in [j for j, job in RESOLVE_JOBS.items()
+                    if now - job.get('created', 0) > 600]:
+            RESOLVE_JOBS.pop(jid, None)
+        job_id = uuid.uuid4().hex[:12]
+        RESOLVE_JOBS[job_id] = {'status': 'resolving', 'track_id': track_id,
+                                'created': now}
+
+    def run():
+        try:
+            fresh = _match_entry(
+                {'title': row['title'], 'artist': row['artist'],
+                 'duration_ms': row['duration_ms']},
+                _auto_sources(MATCH_SOURCES),
+                playlist=row.get('playlist'), use_library=False,
+                global_timeout=30)
+            if fresh:
+                song, source = fresh
+                try:
+                    _library.save_track(song, source, playlist=row.get('playlist'))
+                except Exception:
+                    pass
+                token = REGISTRY.add(song, source)
+                with RESOLVE_LOCK:
+                    RESOLVE_JOBS[job_id].update(
+                        {'status': 'done', 'token': token,
+                         'track': _track_payload(song, token),
+                         'preview_only': bool(_is_preview(song))})
+            else:
+                with RESOLVE_LOCK:
+                    RESOLVE_JOBS[job_id]['status'] = 'miss'
+        except Exception:
+            with RESOLVE_LOCK:
+                RESOLVE_JOBS[job_id]['status'] = 'miss'
+
+    threading.Thread(target=run, daemon=True).start()
+    return job_id
+
+
 def _library_play_song(row):
-    '''Return (song, source) for a library row, re-resolving the audio URL
-    once if the stored one is dead.'''
+    """Fast path first. Returns (song, source, job_id):
+    - stored link alive: return it at once; a preview clip additionally
+      kicks off a background heal job (job_id set, song is the preview);
+    - stored link dead: one fast parallel re-match (<=8s wall); if that
+      finds nothing, return (None, None, job_id) — the caller answers 202
+      and the frontend polls the job instead of hanging on one request."""
     song = _library.rebuild_song(row)
     if song is None:
-        return None, None
+        return None, None, None
     source = row['source']
-    if _is_preview(song):
-        # the stored track is only a preview clip: try once to heal it to a
-        # full recording (library ignored, so the stored preview cannot win
-        # again); if a full version is found it overwrites the preview row
-        fresh = _match_entry(
-            {'title': row['title'], 'artist': row['artist'],
-             'duration_ms': row['duration_ms']},
-            [s for s in ['JBSouMusicClient', 'MiguMusicClient',
-                         'BodianMusicClient', 'TuneHubMusicClient']
-             if s in SUPPORTED_SOURCES],
-            playlist=row.get('playlist'), use_library=False)
-        if fresh and not _is_preview(fresh[0]):
-            song, source = fresh
-            try:
-                _library.save_track(song, source, playlist=row.get('playlist'))
-            except Exception:
-                pass
-            return song, source
-        # no full version anywhere: fall through and play the preview as-is
     url = getattr(song, 'download_url', None)
     alive = False
     if isinstance(url, str) and url.startswith('http'):
         try:
             probe = _upstream_get(url, headers={'Range': 'bytes=0-0'},
-                                  stream=True, timeout=(8, 10))
+                                  stream=True, timeout=(3, 5))
             alive = probe.status_code in (200, 206)
             probe.close()
         except Exception:
             alive = False
-    if not alive:
-        fresh = _match_entry(
-            {'title': row['title'], 'artist': row['artist'],
-             'duration_ms': row['duration_ms']},
-            [source] + [s for s in SUPPORTED_SOURCES if s != source],
-            playlist=row.get('playlist'), use_library=False)
-        if fresh:
-            song, source = fresh
-            try:
-                _library.save_track(song, source, playlist=row.get('playlist'))
-            except Exception:
-                pass
-    return song, source
+    if alive:
+        if _is_preview(song):
+            return song, source, _new_resolve_job(row['id'], row)
+        return song, source, None
+    fresh = _match_entry(
+        {'title': row['title'], 'artist': row['artist'],
+         'duration_ms': row['duration_ms']},
+        _auto_sources(MATCH_SOURCES),
+        playlist=row.get('playlist'), use_library=False, global_timeout=8.0)
+    if fresh:
+        song, source = fresh
+        try:
+            _library.save_track(song, source, playlist=row.get('playlist'))
+        except Exception:
+            pass
+        return song, source, None
+    return None, None, _new_resolve_job(row['id'], row)
 
 
 @app.route('/api/library/<int:track_id>/play', methods=['POST'])
@@ -1646,15 +1801,39 @@ def api_library_play(track_id):
     row = _library.get_track(track_id)
     if not row:
         return jsonify({'error': '本地库中没有这首歌'}), 404
-    song, source = _library_play_song(row)
+    song, source, job_id = _library_play_song(row)
     if song is None:
+        if job_id:
+            return jsonify({'job_id': job_id, 'status': 'resolving',
+                            'message': '链接已失效，正在后台重新解析…'}), 202
         return jsonify({'error': '无法解析这首歌，请重新匹配'}), 502
     token = REGISTRY.add(song, source)
     try:
         _library.touch_played(track_id)
     except Exception:
         pass
-    return jsonify({'token': token, 'track': _track_payload(song, token)})
+    resp = {'token': token, 'track': _track_payload(song, token)}
+    if job_id:
+        resp['healing'] = job_id
+    return jsonify(resp)
+
+
+@app.route('/api/resolve/<job_id>')
+def api_resolve(job_id):
+    '''Poll a background resolve job: 202 while it runs, 200 with a fresh
+    token when it found a full recording, 502 when it found nothing.'''
+    with RESOLVE_LOCK:
+        job = RESOLVE_JOBS.get(job_id)
+        job = dict(job) if job else None
+    if job is None:
+        return jsonify({'error': 'no such job'}), 404
+    if job['status'] == 'resolving':
+        return jsonify({'status': 'resolving'}), 202
+    if job['status'] == 'done':
+        return jsonify({'status': 'done', 'token': job['token'],
+                        'track': job['track'],
+                        'preview_only': job.get('preview_only', False)})
+    return jsonify({'status': 'miss', 'error': '没有找到完整版'}), 502
 
 
 @app.route('/api/library/<int:track_id>', methods=['DELETE'])
@@ -1696,11 +1875,7 @@ def api_playlist_rematch(pid):
     if not row:
         return jsonify({'error': 'not found'}), 404
     entries = row['entries'] or []
-    sources = [s for s in (row['sources'] or []) if s in SUPPORTED_SOURCES][:4]
-    if not sources:
-        sources = ['JBSouMusicClient', 'MiguMusicClient',
-                   'BodianMusicClient', 'TuneHubMusicClient']
-        sources = [s for s in sources if s in SUPPORTED_SOURCES]
+    sources = _auto_sources(MATCH_SOURCES)
     job_id = uuid.uuid4().hex[:12]
     job = {
         'id': job_id,

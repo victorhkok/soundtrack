@@ -30,155 +30,11 @@ let searchES = null;
 let sources = [];
 
 /* ------------------------------------------------------------------ */
-/* sources / chips                                                     */
-/* ------------------------------------------------------------------ */
-async function loadSources() {
-  const data = await fetch('/api/sources').then(r => r.json());
-  sources = data.sources || [];
-  const groups = data.groups || [];
-  const wrap = $('#chips');
-  const more = $('#srcMore');
-  wrap.innerHTML = '';
-  more.innerHTML = '';
-
-  const makeChip = (src) => {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = 'chip' + (src.default ? ' on' : '');
-    chip.dataset.id = src.id;
-    chip.title = `${src.label} · ${src.site}`;
-    chip.innerHTML = `<span class="dot"></span>${src.label}`;
-    chip.onclick = () => {
-      chip.classList.toggle('on');
-      keepOne();
-      // inside the popover: refresh the "已选 N" badge and fold the panel
-      // automatically once the user stops picking
-      if (chip.closest('#srcMore')) {
-        updateSrcBadge();
-        scheduleSrcClose();
-      }
-    };
-    return chip;
-  };
-
-  const keepOne = () => {
-    if (!document.querySelectorAll('.chip.on').length) {
-      const first = document.querySelector('.chip:not(.off)');
-      if (first) first.classList.add('on');
-    }
-  };
-
-  const secondary = [];
-  groups.forEach(g => {
-    const items = sources.filter(s => s.group === g.id);
-    if (!items.length) return;
-    if (g.id === 'cn') { items.forEach(s => wrap.appendChild(makeChip(s))); return; }
-    secondary.push({ group: g, items });
-  });
-
-  // group sections inside the expandable panel
-  secondary.forEach(({ group, items }) => {
-    const box = document.createElement('div');
-    box.className = 'srcgroup';
-
-    const head = document.createElement('div');
-    head.className = 'srcgroup-head';
-    head.innerHTML = `<span>${group.label}</span><em>${items.length}</em>`;
-
-    const acts = document.createElement('span');
-    acts.className = 'srcgroup-acts';
-    const mk = (text, fn) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = text;
-      b.onclick = fn;
-      return b;
-    };
-    const chips = document.createElement('div');
-    chips.className = 'chips';
-    acts.appendChild(mk('全选', () => {
-      chips.querySelectorAll('.chip:not(.off)').forEach(c => c.classList.add('on'));
-    }));
-    acts.appendChild(mk('清空', () => {
-      chips.querySelectorAll('.chip').forEach(c => c.classList.remove('on'));
-      keepOne();
-    }));
-    head.appendChild(acts);
-    box.appendChild(head);
-    items.forEach(s => chips.appendChild(makeChip(s)));
-    box.appendChild(chips);
-    more.appendChild(box);
-  });
-
-  // sources registered by musicdl that cannot start without extra credentials
-  if ((data.unavailable || []).length) {
-    const box = document.createElement('div');
-    box.className = 'srcgroup';
-    const head = document.createElement('div');
-    head.className = 'srcgroup-head';
-    head.innerHTML = `<span>需额外配置</span><em>${data.unavailable.length}</em>`;
-    const chips = document.createElement('div');
-    chips.className = 'chips';
-    data.unavailable.forEach(u => {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'chip off';
-      chip.disabled = true;
-      chip.title = `${u.label} · ${u.site} — ${u.reason}`;
-      chip.innerHTML = `<span class="dot"></span>${u.label}`;
-      chips.appendChild(chip);
-    });
-    box.appendChild(head);
-    box.appendChild(chips);
-    more.appendChild(box);
-  }
-
-  const total = sources.length + (data.unavailable || []).length;
-  $('#srcMoreCount').textContent = total;
-  $('#srcMoreToggle').onclick = () => (more.hidden ? openSrcMore() : closeSrcMore());
-  updateSrcBadge();
-
-  // single-line chip row: show a fade only when it actually overflows
-  const row = $('#chips');
-  const syncOverflow = () => row.classList.toggle('scrollable', row.scrollWidth > row.clientWidth + 4);
-  syncOverflow();
-  window.addEventListener('resize', syncOverflow);
-}
-
-/* ---- source popover: floats over the list, folds itself after picking ---- */
-let srcCloseTimer = null;
-
-function openSrcMore() {
-  $('#srcMore').hidden = false;
-  $('#srcMoreScrim').hidden = false;
-  $('#srcMoreToggle').setAttribute('aria-expanded', 'true');
-}
-
-function closeSrcMore() {
-  clearTimeout(srcCloseTimer);
-  $('#srcMore').hidden = true;
-  $('#srcMoreScrim').hidden = true;
-  $('#srcMoreToggle').setAttribute('aria-expanded', 'false');
-}
-
-function scheduleSrcClose() {
-  clearTimeout(srcCloseTimer);
-  srcCloseTimer = setTimeout(closeSrcMore, 1100);
-}
-
-function updateSrcBadge() {
-  const n = document.querySelectorAll('#srcMore .chip.on').length;
-  const badge = $('#srcMoreSel');
-  badge.hidden = n === 0;
-  badge.textContent = n ? `已选 ${n}` : '';
-}
-
-$('#srcMoreScrim').onclick = () => closeSrcMore();
-
-function activeSources() {
-  return [...document.querySelectorAll('.chip.on')].map(c => c.dataset.id);
-}
-
+/* v4.3: no source picker any more. Sources are auto-selected on the
+   server (live latency + success rate + region) and are never shown:
+   no chips, no popover, no source names in rows. Search just sends the
+   keyword; the server races the sources and returns the fastest
+   confident match.                                                  */
 /* ------------------------------------------------------------------ */
 /* SSE over fetch: EventSource does not reliably carry Basic Auth (or
    any credentials) on iOS Safari, so streams silently 401 and the UI
@@ -235,7 +91,6 @@ function runSearch() {
   const q = $('#searchInput').value.trim();
   if (!q) return;
   if (searchES) { searchES.close(); searchES = null; }
-  closeSrcMore();
   hideLibrary();
   exitPlaylist();
 
@@ -245,13 +100,12 @@ function runSearch() {
   $('#resultsHead').hidden = false;
   $('#searchBtn').disabled = true;
 
-  const srcs = activeSources();
-  const pending = new Set(srcs);
+  const pending = new Set();
   let count = 0;
   let finished = false;
-  setStatus(true, srcs.length > 6 ? `搜索中（${srcs.length} 个音源）…` : '搜索中…');
+  setStatus(true, '搜索中…');
 
-  const url = `/api/search?q=${encodeURIComponent(q)}&sources=${srcs.join(',')}`;
+  const url = `/api/search?q=${encodeURIComponent(q)}`;
   const es = openSSE(url, {
     result(ev) {
       const t = ev;
@@ -313,7 +167,7 @@ function rowInner(t) {
     <div class="r-album">${esc(t.album) || '—'}</div>
     <div class="r-dur">${esc(t.duration) || '—'}</div>
     <div class="r-size ${t.lossless ? 'lossless' : ''}">${esc(t.file_size) || '—'}</div>
-    <div class="r-src"><span class="tag">${esc(t.source)}</span>${t.approx ? '<span class="tag approx" title="只找到不同版本（Remix / Live 等）">近似</span>' : ''}${t.preview_only ? '<span class="tag preview" title="这个音源只有约30秒试听，不是完整版">仅试听</span>' : ''}</div>
+    <div class="r-src">${t.approx ? '<span class="tag approx" title="只找到不同版本（Remix / Live 等）">近似</span>' : ''}${t.preview_only ? '<span class="tag preview" title="这个音源只有约30秒试听，不是完整版">仅试听</span>' : ''}</div>
     <div class="r-act">
       <button class="a-play" title="播放">${ICON_PLAY}</button>
       <button class="a-dl" title="下载">${ICON_DL}</button>
@@ -824,7 +678,6 @@ function toast(msg) {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (!$('#importModal').hidden) { closeImport(); return; }
-    if (!$('#srcMore').hidden) { closeSrcMore(); return; }
   }
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
   if (e.code === 'Space') { e.preventDefault(); $('#playBtn').click(); }
@@ -878,7 +731,7 @@ $('#importGo').onclick = async () => {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         text,
-        sources: activeSources(),
+        // v4.3: sources are auto-selected server-side
         limit: Number($('#importLimit').value) || 0
       })
     });
@@ -917,7 +770,6 @@ function pendingRow(e) {
 function openExistingPlaylist(data) {
   exitPlaylist();
   hideLibrary();
-  closeSrcMore();
   if (searchES) { searchES.close(); searchES = null; }
 
   tracks.clear();
@@ -965,7 +817,6 @@ function openExistingPlaylist(data) {
 function startPlaylist(data) {
   exitPlaylist();
   hideLibrary();
-  closeSrcMore();
   if (searchES) { searchES.close(); searchES = null; }
 
   tracks.clear();
@@ -1098,7 +949,6 @@ $('#plResume').onclick = () => {
 
 $('#plClose').onclick = () => exitPlaylist();
 
-loadSources();
 
 /* ------------------------------------------------------------------ */
 /* local offline library                                               */
@@ -1108,13 +958,47 @@ let libRows = [];
 let libTotal = 0;
 const libTokens = new Map(); // library id -> fresh play token
 
+async function pollResolve(jobId) {
+  // v4.3: short polls (<2s each) instead of one long request, so the
+  // InstaBox proxy (~21s) can never cut the wait short.
+  for (let i = 0; i < 40; i++) {
+    await new Promise(r => setTimeout(r, 2000));
+    try {
+      const res = await fetch(`/api/resolve/${jobId}`);
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 200 && data.token) return data;
+      if (res.status !== 202) return null;
+    } catch { return null; }
+  }
+  return null;
+}
+
 async function ensureLibToken(id) {
   if (libTokens.has(id)) return libTokens.get(id);
   const res = await fetch(`/api/library/${id}/play`, { method: 'POST' });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 202 && data.job_id) {
+    // stored link is dead: the server is re-matching in the background
+    toast('链接已失效，正在后台重新解析…');
+    const done = await pollResolve(data.job_id);
+    if (!done) { toast('暂时找不到这首歌的完整版'); return null; }
+    tracks.set(done.token, done.track);
+    libTokens.set(id, done.token);
+    return done.token;
+  }
   if (!res.ok) { toast(data.error || '播放失败'); return null; }
   tracks.set(data.token, data.track);
   libTokens.set(id, data.token);
+  if (data.healing) {
+    // playing the preview now; when the background heal finds the full
+    // recording, swap the token in and tell the user — no re-tap needed.
+    pollResolve(data.healing).then(done => {
+      if (!done || done.preview_only) return;
+      tracks.set(done.token, done.track);
+      libTokens.set(id, done.token);
+      toast('已找到完整版，下次播放自动用完整版');
+    });
+  }
   return data.token;
 }
 
@@ -1132,7 +1016,7 @@ function libRowInner(t) {
     <div class="r-album">${esc(t.album) || '—'}</div>
     <div class="r-dur">${esc(t.duration) || '—'}</div>
     <div class="r-size ${t.lossless ? 'lossless' : ''}">${esc(t.file_size) || '—'}</div>
-    <div class="r-src"><span class="tag">${esc(t.source)}</span>${t.preview_only ? '<span class="tag preview" title="这个音源只有约30秒试听，不是完整版">仅试听</span>' : ''}</div>
+    <div class="r-src">${t.preview_only ? '<span class="tag preview" title="这个音源只有约30秒试听，不是完整版">仅试听</span>' : ''}</div>
     <div class="r-act">
       <button class="a-play" title="播放">${ICON_PLAY}</button>
       <button class="a-dl" title="下载">${ICON_DL}</button>
@@ -1169,7 +1053,7 @@ function renderLibRows(list) {
   list.forEach((row) => {
     const t = { libId: row.id, song_name: row.title, singers: row.artist,
       album: row.album, duration: row.duration, file_size: row.file_size,
-      source: row.source_label || row.source, cover_url: row.cover_url,
+      cover_url: row.cover_url,
       lossless: !!row.lossless, preview_only: !!row.preview_only };
     const li = document.createElement('li');
     li.className = 'row';

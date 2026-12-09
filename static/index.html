@@ -43,18 +43,7 @@
   </form>
 </header>
 
-<div class="srcbar" id="srcbar">
-  <div class="sourcebar">
-    <span class="sourcebar-label">音乐源</span>
-    <div class="chips" id="chips"></div>
-    <button type="button" class="srcmore-toggle" id="srcMoreToggle" aria-expanded="false">
-      <span>更多音源</span><em id="srcMoreCount"></em><b id="srcMoreSel" hidden></b><i class="caret"></i>
-    </button>
-    <span class="sourcebar-hint" id="searchStatus"></span>
-  </div>
-  <div class="srcmore" id="srcMore" hidden></div>
-</div>
-<div class="srcmore-scrim" id="srcMoreScrim" hidden></div>
+<div class="srcbar" id="srcbar"><span class="sourcebar-hint" id="searchStatus"></span></div>
 
 <main class="results-wrap">
   <div class="plbar" id="plBar" hidden>
@@ -137,7 +126,7 @@
     <span>下载</span>
     <button id="dlClose" aria-label="关闭下载面板">✕</button>
   </div>
-  <ul class="dl-list" id="dlList"><li class="dl-empty">还没有下载，点击歌曲右侧的下载图标开始下载</li></ul>
+  <ul class="dl-list" id="dlList"></ul>
 </aside>
 
 <!-- Now playing bar -->
@@ -213,6 +202,6 @@
 
 <audio id="audio" crossorigin="anonymous"></audio>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=4.2"></script>
+<script src="/static/app.js?v=4.3"></script>
 </body>
 </html>
