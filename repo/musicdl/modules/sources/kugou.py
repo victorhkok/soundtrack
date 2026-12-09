@@ -46,9 +46,16 @@ class KugouMusicClient(BaseMusicClient):
     def _constructsearchurls(self, keyword: str, rule: dict = None, request_overrides: dict = None):
         # init
         rule, request_overrides = rule or {}, request_overrides or {}
-        (default_rule := {"format": "json", "keyword": keyword, "platform": "WebFilter", "page": 1, "pagesize": 30}).update(rule)
+        # Soundtrack v5.0: the old songsearch.kugou.com/song_search_v2
+        # endpoint returns empty lists from overseas egress (verified
+        # 2026-12-09 on ir4c/ir5c: total 0 again and again, once 480 by
+        # luck; dropping platform=WebFilter did NOT fix it reliably).
+        # The mobile search endpoint answers consistently (3/3 tries,
+        # total 480) — but its cert does not match the hostname, so the
+        # search request must use verify=False (see _search).
+        (default_rule := {"format": "json", "keyword": keyword, "page": 1, "pagesize": 30, "showtype": 1}).update(rule)
         # construct search urls
-        base_url, search_urls, page_size, count = 'https://songsearch.kugou.com/song_search_v2?', [], self.search_size_per_page, 0
+        base_url, search_urls, page_size, count = 'https://mobilecdn.kugou.com/api/v3/search/song?', [], self.search_size_per_page, 0
         while self.search_size_per_source > count:
             (page_rule := copy.deepcopy(default_rule))['pagesize'] = page_size
             page_rule['page'] = int(count // page_size) + 1
@@ -346,9 +353,16 @@ class KugouMusicClient(BaseMusicClient):
         task_id = progress.add_task(f"{self.source}._search >>> Start to process the 0th search result on page {page_no}", total=None, completed=0)
         # successful
         try:
-            # --search results
+            # --search results (mobilecdn's cert does not match its
+            # hostname, so verification must be off for this host)
+            request_overrides = dict(request_overrides or {})
+            request_overrides.setdefault('verify', False)
             (resp := self.get(search_url, **request_overrides)).raise_for_status()
-            for search_result_idx, search_result in enumerate(resp2json(resp)['data']['lists']):
+            # v5.0: mobile search returns data['info']; keep data['lists']
+            # as a fallback for the old endpoint's shape.
+            _data = (resp2json(resp) or {}).get('data') or {}
+            _items = _data.get('lists') or _data.get('info') or []
+            for search_result_idx, search_result in enumerate(_items):
                 # --update progress
                 progress.update(task_id, description=f'{self.source}._search >>> Start to process the {search_result_idx+1}th search result on page {page_no}', completed=search_result_idx+1, total=search_result_idx+1)
                 # --init song info
