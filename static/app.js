@@ -688,7 +688,58 @@ document.addEventListener('keydown', (e) => {
 /* ------------------------------------------------------------------ */
 /* playlist import: netease link / pasted list / file                  */
 /* ------------------------------------------------------------------ */
-let pl = null;   // { jobId, total, matched, rows[], order[], es }
+let pl = null;   // { jobId, total, matched, rows[], order[], es, page }
+const PL_PAGE_SIZE = 50;
+
+/* 歌单分页（v4.6）：歌单最多 300 行，一次全渲染又长又卡。行一直留在
+   DOM 里（匹配流就地填充），分页只是按当前 DOM 顺序切一页显示；
+   已匹配的行仍会升到最前面。只在歌单模式下生效，搜索 / 本地库不受影响。 */
+function applyPlaylistPage() {
+  const pager = $('#plPager');
+  if (!pl) { pager.hidden = true; return; }
+  const rows = [...$('#results').children];
+  const total = rows.length;
+  const pages = Math.max(1, Math.ceil(total / PL_PAGE_SIZE));
+  if (pl.page >= pages) pl.page = pages - 1;
+  if (pl.page < 0) pl.page = 0;
+  const start = pl.page * PL_PAGE_SIZE;
+  rows.forEach((li, i) => { li.style.display = (i >= start && i < start + PL_PAGE_SIZE) ? '' : 'none'; });
+  pager.hidden = total <= PL_PAGE_SIZE;
+  if (pager.hidden) return;
+  const sig = `${pages}:${pl.page}`;
+  if (pl._pagerSig !== sig) {
+    pl._pagerSig = sig;
+    const nums = $('#plPages');
+    nums.innerHTML = '';
+    for (let p = 0; p < pages; p++) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = String(p + 1);
+      b.className = 'pg-num' + (p === pl.page ? ' on' : '');
+      b.onclick = () => { pl.page = p; applyPlaylistPage(); scrollResultsTop(); };
+      nums.appendChild(b);
+    }
+  }
+  $('#plPrev').disabled = pl.page === 0;
+  $('#plNext').disabled = pl.page >= pages - 1;
+  const shown = Math.min(PL_PAGE_SIZE, total - start);
+  $('#plPageInfo').textContent = `第 ${pl.page + 1} / ${pages} 页 · 本页 ${shown} 首 · 共 ${total} 首`;
+}
+
+function scrollResultsTop() {
+  const wrap = document.querySelector('.results-wrap');
+  if (wrap) wrap.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function gotoPlaylistPage(delta) {
+  if (!pl) return;
+  pl.page = Math.max(0, pl.page + delta);
+  applyPlaylistPage();
+  scrollResultsTop();
+}
+
+$('#plPrev').onclick = () => gotoPlaylistPage(-1);
+$('#plNext').onclick = () => gotoPlaylistPage(1);
 
 function openImport() {
   const note = $('#importNote');
@@ -788,7 +839,7 @@ function openExistingPlaylist(data) {
 
   pl = { jobId: null, playlist_id: data.playlist_id, total: data.total,
          matched: data.matched, rows: new Array(data.total),
-         order: new Array(data.total), es: null,
+         order: new Array(data.total), es: null, page: 0,
          finished: true, cancelled: false };
 
   data.entries.forEach((e, i) => {
@@ -812,6 +863,7 @@ function openExistingPlaylist(data) {
   $('#plPlayAll').disabled = queue.length === 0;
   if (data.warnings && data.warnings.length) toast(data.warnings.join('；'));
   toast(`歌单已存在：${data.matched}/${data.total} 首可播放，未重新解析`);
+  applyPlaylistPage();
 }
 
 function startPlaylist(data) {
@@ -834,13 +886,14 @@ function startPlaylist(data) {
 
   pl = { jobId: data.job_id, total: data.total, matched: 0,
          rows: new Array(data.total), order: new Array(data.total), es: null,
-         finished: false, cancelled: false };
+         finished: false, cancelled: false, page: 0 };
 
   data.entries.forEach((e) => {
     const li = pendingRow(e);
     $('#results').appendChild(li);
     pl.rows[e.index] = li;
   });
+  applyPlaylistPage();
 
   if (data.warnings && data.warnings.length) toast(data.warnings.join('；'));
 
@@ -889,6 +942,7 @@ function connectMatchStream(attempt) {
       queue = pl.order.filter(Boolean);
       $('#plStat').textContent = `匹配中 ${d.matched} / ${d.total}`;
       $('#plPlayAll').disabled = queue.length === 0;
+      applyPlaylistPage();
     },
     progress(d) {
       // heartbeat while slow sources are being worked through
@@ -900,6 +954,7 @@ function connectMatchStream(attempt) {
       $('#plResume').hidden = true;
       $('#plStop').disabled = true;
       $('#plStat').textContent = `已匹配 ${d.matched} / ${d.total}`;
+      applyPlaylistPage();
       toast(d.matched ? `歌单就绪：${d.matched}/${d.total} 首可播放`
                       : '没有匹配到可播放曲目，换几个音源再试');
     },
@@ -921,6 +976,10 @@ function exitPlaylist() {
   $('#plBar').hidden = true;
   $('#plResume').hidden = true;
   $('#plStop').disabled = false;
+  // leave no hidden rows behind for the next view (search / library
+  // clear #results themselves, but the empty placeholder view does not)
+  $('#plPager').hidden = true;
+  [...$('#results').children].forEach((li) => { li.style.display = ''; });
 }
 
 $('#plPlayAll').onclick = () => {

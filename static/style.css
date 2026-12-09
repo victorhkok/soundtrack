@@ -170,6 +170,19 @@ body.is-playing .srcbar{max-height:0;opacity:0;overflow:hidden}
 #plPlayAll:hover{background:var(--ink-3)}
 #plResume{color:var(--text);background:var(--ink-4);border-color:transparent}
 
+/* ---------- 歌单分页（v4.6） ---------- */
+.pager{display:flex;align-items:center;justify-content:center;gap:10px;margin:6px 14px 16px;padding:8px 12px;border-radius:12px;
+  background:var(--ink-2);border:1px solid var(--line)}
+.pager[hidden]{display:none}
+.pager button{font-size:12px;padding:5px 11px;border-radius:8px;border:1px solid var(--line-2);
+  color:var(--muted);transition:all .14s;white-space:nowrap}
+.pager button:hover:not(:disabled){color:var(--text);border-color:var(--coral)}
+.pager button:disabled{opacity:.35;cursor:default}
+.pager-pages{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+.pager-pages .pg-num{min-width:28px;padding:5px 8px;text-align:center}
+.pager-pages .pg-num.on{background:var(--grad);color:#1a1016;font-weight:600;border-color:transparent}
+.pager-info{font-family:var(--font-m);font-size:11px;color:var(--muted);white-space:nowrap}
+
 /* ---------- 本地库 ---------- */
 .libbar .plbar-tag{color:var(--mint);border-color:rgba(95,227,192,.35)}
 .libbar input{width:170px;padding:6px 10px;border-radius:8px;background:var(--ink);

@@ -80,6 +80,14 @@
   </div>
   <ul class="results" id="results"></ul>
 
+  <!-- 歌单分页（v4.6）：歌单最多 300 首，一次全渲染又长又卡；每次只显示一页 -->
+  <div class="pager" id="plPager" hidden>
+    <button type="button" id="plPrev">‹ 上一页</button>
+    <span class="pager-pages" id="plPages"></span>
+    <span class="pager-info" id="plPageInfo"></span>
+    <button type="button" id="plNext">下一页 ›</button>
+  </div>
+
   <div class="placeholder" id="placeholder">
     <div class="placeholder-viz">
       <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
