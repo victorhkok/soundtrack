@@ -2,6 +2,8 @@
 
 基于 musicdl 的网页音乐播放器：搜索、歌单导入与匹配、播放、下载、歌词。
 
+> **出处与许可**：本项目基于 [CharlesPikachu/musicdl](https://github.com/CharlesPikachu/musicdl)（PolyForm Noncommercial License 1.0.0，仅限非商业 / 学习研究用途）二开；`repo/` 为原 musicdl 库源码，`app.py` / `static/` 等为本项目新增的网页播放器、登录页、本地库、试听过滤、并行解析等改动（v3–v4.3）；原作者版权归 CharlesPikachu 所有。完整许可见根目录 [LICENSE](LICENSE)。
+
 ## 运行
 
 ```bash
