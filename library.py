@@ -277,6 +277,24 @@ def _find_locked(db, title, artist, duration_ms):
     return None
 
 
+def search_tracks(keyword_norm, limit=20):
+    '''Local-first search (v4.8): rows whose normalized title or artist
+    contains the normalized keyword, most-played first. Returns row dicts.'''
+    q = (keyword_norm or '').strip()
+    q = q.replace('\\', '').replace('%', '').replace('_', '')
+    if not q:
+        return []
+    with _LOCK:
+        db = _db()
+        like = '%' + q + '%'
+        cur = db.execute('''SELECT * FROM tracks
+            WHERE title_norm LIKE ? OR artist_norm LIKE ?
+            ORDER BY play_count DESC, matched_at DESC LIMIT ?''',
+            (like, like, int(limit)))
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
 def find_track(title, artist, duration_ms=0):
     with _LOCK:
         return _find_locked(_db(), title, artist, duration_ms)

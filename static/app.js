@@ -63,6 +63,11 @@ function openSSE(url, handlers) {
         while ((idx = buf.indexOf('\n\n')) >= 0) {
           const raw = buf.slice(0, idx);
           buf = buf.slice(idx + 2);
+          // v4.8: cancelled mid-flight (user started a new search) — drop
+          // buffered events instead of dispatching them into the new
+          // search: an old stream's late `done` used to null out the new
+          // search's handle and leave its results un-cancellable.
+          if (stream.closed) return;
           let ev = 'message', data = '';
           for (const line of raw.split('\n')) {
             if (line.startsWith('event:')) ev = line.slice(6).trim();
@@ -98,7 +103,9 @@ function runSearch() {
   $('#results').innerHTML = '';
   $('#placeholder').hidden = true;
   $('#resultsHead').hidden = false;
-  $('#searchBtn').disabled = true;
+  // v4.8: the button stays enabled while searching — a new keyword starts
+  // a new search at once (the old stream is closed above). Disabling it
+  // was why "换关键词无法搜索" while the first search was still running.
 
   const pending = new Set();
   let count = 0;
@@ -121,7 +128,6 @@ function runSearch() {
     done() {
       finished = true;
       es.close(); searchES = null;
-      $('#searchBtn').disabled = false;
       if (count === 0) {
         $('#resultsHead').hidden = true;
         $('#placeholder').hidden = false;
@@ -135,7 +141,6 @@ function runSearch() {
     onerror() {
       if (finished) return;
       es.close(); searchES = null;
-      $('#searchBtn').disabled = false;
       setStatus(false, count ? `共 ${count} 首` : '');
       if (count === 0) toast('搜索连接中断，请重试');
     },
@@ -167,7 +172,7 @@ function rowInner(t) {
     <div class="r-album">${esc(t.album) || '—'}</div>
     <div class="r-dur">${esc(t.duration) || '—'}</div>
     <div class="r-size ${t.lossless ? 'lossless' : ''}">${esc(t.file_size) || '—'}</div>
-    <div class="r-src">${t.approx ? '<span class="tag approx" title="只找到不同版本（Remix / Live 等）">近似</span>' : ''}${t.preview_only ? '<span class="tag preview" title="这个音源只有约30秒试听，不是完整版">仅试听</span>' : ''}</div>
+    <div class="r-src">${t.local ? '<span class="tag local" title="本地库已有，直接播放">本地</span>' : ''}${t.approx ? '<span class="tag approx" title="只找到不同版本（Remix / Live 等）">近似</span>' : ''}${t.preview_only ? '<span class="tag preview" title="这个音源只有约30秒试听，不是完整版">仅试听</span>' : ''}</div>
     <div class="r-act">
       <button class="a-play" title="播放">${ICON_PLAY}</button>
       <button class="a-dl" title="下载">${ICON_DL}</button>

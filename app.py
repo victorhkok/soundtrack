@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "4.7"
+VERSION = "4.8"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -347,6 +347,8 @@ def _match_sources():
     return list(MATCH_SOURCES)
 
 SEARCH_SIZE_PER_SOURCE = 8       # how many tracks to try to resolve per source
+SEARCH_LOCAL_LIMIT = 20        # v4.8: local library rows shown first, at most
+SEARCH_TOTAL_CAP = 40          # v4.8: total results per search (local + network)
 PER_SOURCE_TIMEOUT = 60          # seconds before a hanging source is abandoned
                                  # (aggregators that work from overseas egress,
                                  # e.g. JBSou, need ~40s for a full page)
@@ -487,15 +489,50 @@ def _track_payload(song_info, token):
 # streaming search: drive musicdl per result, emit each track as it resolves
 # ---------------------------------------------------------------------------
 def search_stream(keyword, sources):
-    '''Generator yielding SSE messages. Every source runs concurrently; each
-    resolved track is pushed the moment musicdl appends it to its result list.'''
+    '''Generator yielding SSE messages. Local library hits go first, then
+    every source runs concurrently; each resolved track is pushed the
+    moment musicdl appends it to its result list.'''
     out = queue.Queue()
     seen_identifiers = set()
     seen_lock = threading.Lock()
     active = {'n': 0}
+    stop = {'flag': False}   # v4.8: set once the result cap is hit
 
     def emit(event, data):
         out.put(f'event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n')
+
+    # v4.8 local-first: show what the library already has, instantly,
+    # before any network source answers. Local rows get fresh tokens;
+    # their stored URLs may be expired, but the stream handler re-resolves
+    # them on play (v4.7). Identifiers are registered first so the network
+    # race does not show the same song twice.
+    try:
+        local_rows = _library.search_tracks(_norm(keyword), SEARCH_LOCAL_LIMIT)
+    except Exception:
+        local_rows = []
+    for row in local_rows:
+        try:
+            song = _library.rebuild_song(row)
+            if song is None:
+                continue
+            url = getattr(song, 'download_url', None)
+            if not isinstance(url, str) or not url.startswith('http'):
+                continue
+            ident = str(getattr(song, 'identifier', None))
+            with seen_lock:
+                if ident in seen_identifiers:
+                    continue
+                seen_identifiers.add(ident)
+            src = row.get('source') or ''
+            if src not in SUPPORTED_SOURCES:
+                src = ('NeteaseMusicClient' if 'NeteaseMusicClient' in SUPPORTED_SOURCES
+                       else next(iter(SUPPORTED_SOURCES), ''))
+            token = REGISTRY.add(song, src)
+            payload = _track_payload(song, token)
+            payload['local'] = True
+            emit('result', payload)
+        except Exception:
+            continue
 
     def run_source(source):
         try:
@@ -521,6 +558,8 @@ def search_stream(keyword, sources):
             cursors = [0] * len(buckets)
             count = 0
             while True:
+                if stop['flag']:
+                    break
                 drained = _drain(buckets, cursors, source, seen_identifiers, seen_lock, emit)
                 count += drained
                 alive = any(t.is_alive() for t in threads)
@@ -558,6 +597,12 @@ def search_stream(keyword, sources):
         if msg.startswith('event: result'):
             total += 1
         yield msg
+        if total >= SEARCH_TOTAL_CAP:
+            # v4.8: enough results — stop the network race early instead of
+            # waiting up to 60s for the slowest source; its threads are
+            # daemons and exit on their own deadline.
+            stop['flag'] = True
+            break
     yield f'event: done\ndata: {{"count": {total}}}\n\n'
 
 
