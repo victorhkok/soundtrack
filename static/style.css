@@ -275,6 +275,7 @@ body.is-playing .srcbar{max-height:0;opacity:0;overflow:hidden}
 .r-src{font-family:var(--font-m);font-size:10px;letter-spacing:.5px}
 .r-src{display:flex;align-items:center;gap:5px;min-width:0;flex-wrap:nowrap}
 .r-src .tag.approx{color:var(--amber);background:rgba(255,180,107,.10);text-transform:none;font-size:10px}
+.r-src .tag.preview{color:#f59e0b;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);text-transform:none;font-size:10px}
 .r-src .tag{padding:3px 8px;border-radius:6px;background:var(--ink-3);color:var(--muted);text-transform:uppercase}
 .r-act{display:flex;gap:6px;justify-content:flex-end;opacity:0;transition:opacity .15s;flex-shrink:0}
 .row:hover .r-act,.row.playing .r-act,.row:focus-within .r-act{opacity:1}

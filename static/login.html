@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>登录 · 声轨 Soundtrack</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    font-family:-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",Inter,sans-serif;
+    color:#ECE6F7;background:#14121b;min-height:100vh;min-height:100dvh;
+    display:flex;align-items:center;justify-content:center;padding:24px;
+    background-image:
+      radial-gradient(900px 500px at 78% -8%, rgba(255,107,157,.12), transparent 60%),
+      radial-gradient(800px 600px at 0% 0%, rgba(255,180,107,.09), transparent 55%);
+  }
+  .card{width:100%;max-width:400px;background:#1b1826;border:1px solid rgba(255,255,255,.08);
+    border-radius:20px;padding:36px 28px 28px;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+  .brand{display:flex;flex-direction:column;align-items:center;text-align:center;margin-bottom:28px}
+  .eq{display:flex;align-items:flex-end;gap:4px;height:36px;margin-bottom:14px}
+  .eq span{flex:1;width:6px;background:linear-gradient(180deg,#FFB46B,#FF6B9D);border-radius:3px;
+    animation:eq 1.1s ease-in-out infinite;transform-origin:bottom}
+  .eq span:nth-child(1){height:55%;animation-delay:0s}
+  .eq span:nth-child(2){height:90%;animation-delay:.15s}
+  .eq span:nth-child(3){height:35%;animation-delay:.3s}
+  .eq span:nth-child(4){height:75%;animation-delay:.45s}
+  .eq span:nth-child(5){height:50%;animation-delay:.6s}
+  @keyframes eq{0%,100%{transform:scaleY(.4)}50%{transform:scaleY(1)}}
+  h1{font-size:28px;letter-spacing:6px;margin-bottom:6px}
+  .sub{color:#8a82a3;font-size:14px}
+  .ver{margin-top:8px;display:inline-block;padding:3px 10px;border-radius:999px;
+    background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);
+    color:#b7aed1;font-size:12px;letter-spacing:1px}
+  label{display:block;font-size:14px;color:#b7aed1;margin:18px 0 8px}
+  input{
+    width:100%;font-size:16px;color:#ECE6F7;background:#241f31;
+    border:1px solid rgba(255,255,255,.12);border-radius:12px;
+    padding:14px 16px;outline:none;-webkit-appearance:none;
+  }
+  input:focus{border-color:#FF6B9D;box-shadow:0 0 0 3px rgba(255,107,157,.18)}
+  input::placeholder{color:#5f5879}
+  .error{
+    display:none;margin-top:16px;padding:11px 14px;border-radius:10px;
+    background:rgba(255,107,107,.12);border:1px solid rgba(255,107,107,.35);
+    color:#ffb3b3;font-size:14px;line-height:1.5;
+  }
+  .error.show{display:block}
+  button{
+    width:100%;margin-top:24px;padding:15px;border:none;border-radius:999px;
+    font-size:17px;font-weight:600;color:#fff;cursor:pointer;
+    background:linear-gradient(100deg,#FFB46B,#FF6B9D);
+    box-shadow:0 8px 24px rgba(255,107,157,.35);
+    -webkit-tap-highlight-color:transparent;touch-action:manipulation;
+  }
+  button:active{transform:scale(.98)}
+  button:disabled{opacity:.6;cursor:wait}
+  .hint{margin-top:18px;text-align:center;color:#5f5879;font-size:13px;line-height:1.6}
+  @media (max-width:480px){
+    body{padding:16px}
+    .card{padding:32px 22px 24px;border-radius:16px}
+    h1{font-size:26px}
+    button{padding:16px}
+  }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <div class="eq" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
+      <h1>声轨</h1>
+      <p class="sub">Soundtrack · 你的私人音乐库</p>
+      <p class="ver">__VERSION__</p>
+    </div>
+    <form id="loginForm" autocomplete="on">
+      <label for="username">用户名</label>
+      <input id="username" name="username" type="text" placeholder="输入用户名" autocomplete="username" required>
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" placeholder="输入密码" autocomplete="current-password" required>
+      <div class="error" id="error" role="alert"></div>
+      <button type="submit" id="loginBtn">登 录</button>
+    </form>
+    <p class="hint">账号由管理员分配<br>登录后 30 天内不用重复登录</p>
+  </main>
+<script>
+(function () {
+  var form = document.getElementById('loginForm');
+  var user = document.getElementById('username');
+  var pass = document.getElementById('password');
+  var btn = document.getElementById('loginBtn');
+  var err = document.getElementById('error');
+  var params = new URLSearchParams(location.search);
+  var next = params.get('next') || '/';
+  if (next.charAt(0) !== '/') next = '/';
+  function showError(msg) { err.textContent = msg; err.classList.add('show'); }
+  user.focus();
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    err.classList.remove('show');
+    btn.disabled = true;
+    btn.textContent = '登录中…';
+    try {
+      var res = await fetch('/api/login', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: user.value.trim(), password: pass.value })
+      });
+      var data = await res.json().catch(function () { return {}; });
+      if (res.ok) {
+        location.href = next;
+      } else {
+        showError(data.error || '登录失败，请重试');
+        pass.value = '';
+        pass.focus();
+      }
+    } catch (ex) {
+      showError('网络出问题了，服务器可能在冷却，稍后再试');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '登 录';
+    }
+  });
+})();
+</script>
+</body>
+</html>

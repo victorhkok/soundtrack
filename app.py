@@ -26,8 +26,8 @@ import hashlib
 import hmac
 import secrets
 import requests
-from urllib.parse import unquote
-from flask import Flask, request, Response, jsonify, send_file, send_from_directory, stream_with_context
+from urllib.parse import quote, unquote
+from flask import Flask, request, Response, jsonify, redirect, send_file, send_from_directory, stream_with_context
 
 try:
     from curl_cffi import requests as _cc_requests
@@ -38,6 +38,10 @@ from musicdl import musicdl
 
 import library as _library
 _library.init_db()
+
+# 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
+# 不在 HTML 里写死，升级后自动变。
+VERSION = "4.1"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -279,6 +283,17 @@ class _NullProgress:
     def __getattr__(self, _): return lambda *a, **k: None
 
 
+def _is_preview(song):
+    '''True when this SongInfo's audio is only a short preview clip (~29s /
+    60s Bodian audition, ~30s/45s JBSou clip), not the full recording.
+    See library.is_preview_song_dict for the rule and why duration metadata
+    and file size alone are NOT reliable signals.'''
+    try:
+        return bool(_library.is_preview_song_dict(song.todict()))
+    except Exception:
+        return False
+
+
 def _track_payload(song_info, token):
     '''Serialize a SongInfo into the minimal JSON the frontend needs.'''
     def s(v):
@@ -297,6 +312,7 @@ def _track_payload(song_info, token):
         'cover_url': s(song_info.cover_url),
         'has_lyric': bool(getattr(song_info, 'lyric', None)),
         'lossless': ext in {'flac', 'wav', 'ape', 'alac'},
+        'preview_only': _is_preview(song_info),
     }
 
 
@@ -890,6 +906,11 @@ def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
         if key in MATCH_CACHE:
             return MATCH_CACHE[key]
 
+    # A library hit that is only a preview clip is NOT a match — keep it as
+    # the last-resort fallback and keep searching the network for a full
+    # recording. (v4.0: previously the preview row was returned at once, so
+    # a re-import / replay could never heal to the full version.)
+    lib_preview = None
     if use_library:
         try:
             row = _library.find_track(entry['title'], entry.get('artist', ''),
@@ -897,13 +918,17 @@ def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
             if row:
                 song = _library.rebuild_song(row)
                 if song is not None and getattr(song, 'download_url', None):
-                    return (song, row['source'] or sources[0])
+                    if _is_preview(song):
+                        lib_preview = (song, row['source'] or sources[0])
+                    else:
+                        return (song, row['source'] or sources[0])
         except Exception:
             pass
 
     keyword = f"{entry['title']} {entry.get('artist', '')}".strip()
     best, best_score = None, 0.0
     best_lq, best_lq_score = None, 0.0
+    best_pv, best_pv_score = None, 0.0
     for source in sources:
         try:
             client = MANAGER.client(source)
@@ -921,7 +946,12 @@ def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
         while time.time() - start < per_source_timeout:
             for song in list(bucket):
                 score = _score_entry(entry, song)
-                if _is_lossless(song):
+                if _is_preview(song):
+                    # preview clip: never a "match" on its own — it only
+                    # counts if no full recording turns up anywhere
+                    if score > best_pv_score:
+                        best_pv_score, best_pv = score, (song, source)
+                elif _is_lossless(song):
                     if score > best_lq_score:
                         best_lq_score, best_lq = score, (song, source)
                 elif score > best_score:
@@ -942,6 +972,17 @@ def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
         except Exception:
             traceback.print_exc()
         return best
+    if best_pv_score >= 0.75:
+        # every source only has the preview: return it, flagged preview_only
+        # by _track_payload — but do NOT cache it, so the next search gets
+        # another chance to find a full recording
+        try:
+            _library.save_track(best_pv[0], best_pv[1], playlist=playlist)
+        except Exception:
+            traceback.print_exc()
+        return best_pv
+    if lib_preview is not None:
+        return lib_preview
     return None
 
 
@@ -959,6 +1000,7 @@ def _resolve_stream(job):
     # re-run starts at the saved progress (e.g. 47 / 295) instead of 0,
     # and the stored matched count never regresses while the job re-runs.
     pre_hit = {}
+    pre_preview = {}
     for e in entries:
         try:
             row = _library.find_track(e['title'], e.get('artist', ''),
@@ -967,7 +1009,13 @@ def _resolve_stream(job):
         except Exception:
             row, song = None, None
         if song is not None and getattr(song, 'download_url', None):
-            pre_hit[e['index']] = (song, (row or {}).get('source') or sources[0])
+            # a library preview is not replayed at once: it goes through
+            # _match_entry like any other entry, so a full recording can
+            # replace it; it is only the fallback if nothing better is found
+            if _is_preview(song):
+                pre_preview[e['index']] = (song, (row or {}).get('source') or sources[0])
+            else:
+                pre_hit[e['index']] = (song, (row or {}).get('source') or sources[0])
     for index in sorted(pre_hit):
         song, source = pre_hit[index]
         token = REGISTRY.add(song, source)
@@ -980,6 +1028,7 @@ def _resolve_stream(job):
                   any(w in title_raw for w in VERSION_WORDS))
         payload['approx'] = approx
         payload['track']['approx'] = approx
+        payload['preview_only'] = bool(payload['track'].get('preview_only'))
         yield 'event: item\ndata: ' + json.dumps(payload, ensure_ascii=False) + '\n\n'
     if matched and job.get('playlist_id'):
         try:
@@ -1018,6 +1067,18 @@ def _resolve_stream(job):
                                   any(w in title_raw for w in VERSION_WORDS))
                         payload['approx'] = approx
                         payload['track']['approx'] = approx
+                        payload['preview_only'] = bool(payload['track'].get('preview_only'))
+                    elif index in pre_preview:
+                        # network found nothing better than the library preview:
+                        # play the preview, flagged, instead of a miss
+                        song, source = pre_preview[index]
+                        token = REGISTRY.add(song, source)
+                        matched += 1
+                        payload = {'index': index, 'status': 'matched', 'matched': matched,
+                                   'total': total, 'track': _track_payload(song, token)}
+                        payload['approx'] = False
+                        payload['track']['approx'] = False
+                        payload['preview_only'] = True
                     else:
                         payload = {'index': index, 'status': 'miss', 'matched': matched, 'total': total}
                     yield 'event: item\ndata: ' + json.dumps(payload, ensure_ascii=False) + '\n\n'
@@ -1161,27 +1222,105 @@ app = Flask(__name__, static_folder=None)
 requests.packages.urllib3.disable_warnings()
 
 
-@app.before_request
-def _require_auth():
-    # healthcheck runs on loopback without credentials
-    if request.remote_addr in ('127.0.0.1', '::1'):
-        return None
+# v4.1: form login page (static/login.html) instead of the browser's
+# native Basic-Auth popup. The native popup has no login button and looks
+# broken on mobile, so unauthenticated HTML navigation is redirected to
+# /login and unauthenticated API calls get a plain JSON 401 — never a
+# WWW-Authenticate header, which is what triggers the native dialog.
+# Basic Auth itself is kept as a fallback (curl / old sessions), and the
+# form login issues the same st_auth cookie. Passwords still come only
+# from the AUTH_USERS environment variable; nothing is hardcoded here.
+_LOGIN_OPEN_PATHS = {'/login', '/api/login', '/api/logout', '/logout', '/api/version'}
+
+
+def _is_logged_in():
     users = _auth_users()
     if not users:
-        return None
+        return True
     auth = request.authorization
     if auth and auth.type == 'basic' and auth.username in users and \
             secrets.compare_digest(auth.password or '', users[auth.username]):
         request._auth_user = auth.username
         request._auth_via_basic = True
-        return None
+        return True
     cookie_user = _cookie_user(request.cookies.get('st_auth', ''))
     if cookie_user:
         request._auth_user = cookie_user
         request._auth_via_basic = False
+        return True
+    return False
+
+
+@app.before_request
+def _require_auth():
+    # healthcheck runs on loopback without credentials
+    if request.remote_addr in ('127.0.0.1', '::1'):
         return None
-    return Response('Authentication required', 401,
-                    {'WWW-Authenticate': 'Basic realm="Soundtrack"'})
+    if request.path in _LOGIN_OPEN_PATHS:
+        return None
+    if _is_logged_in():
+        return None
+    # browser navigating to a page: send it to the login page
+    wants_html = request.path == '/' or request.path.endswith('.html') or \
+        'text/html' in (request.headers.get('Accept') or '')
+    if wants_html:
+        nxt = request.path
+        if request.query_string:
+            nxt += '?' + request.query_string.decode('utf-8', 'replace')
+        return redirect(f'/login?next={quote(nxt, safe="/:?&=%")}')
+    return jsonify({'error': '未登录，请先登录'}), 401
+
+
+def _set_auth_cookie(resp, username):
+    resp.set_cookie('st_auth', _cookie_for(username),
+                    max_age=30 * 24 * 3600, httponly=True, samesite='Lax', path='/')
+    return resp
+
+
+@app.route('/api/version')
+def api_version():
+    return jsonify({'version': VERSION})
+
+
+@app.route('/login')
+def login_page():
+    if not _auth_users():
+        return redirect('/')
+    if _is_logged_in():
+        nxt = (request.args.get('next') or '/').strip() or '/'
+        if not nxt.startswith('/'):
+            nxt = '/'
+        return redirect(nxt)
+    # 版本号从代码常量注入，不在 HTML 里写死
+    with open(os.path.join(STATIC_DIR, 'login.html'), encoding='utf-8') as f:
+        html = f.read().replace('__VERSION__', f'v{VERSION}')
+    return Response(html, mimetype='text/html; charset=utf-8')
+
+
+@app.route('/api/login', methods=['POST'])
+def api_login():
+    data = request.get_json(silent=True) or {}
+    username = (data.get('username') or '').strip()
+    password = data.get('password') or ''
+    users = _auth_users()
+    if username in users and secrets.compare_digest(password, users[username]):
+        resp = jsonify({'ok': True, 'user': username})
+        return _set_auth_cookie(resp, username)
+    return jsonify({'error': '用户名或密码不对，请重新输入'}), 401
+
+
+@app.route('/api/logout', methods=['POST'])
+def api_logout():
+    resp = jsonify({'ok': True})
+    resp.delete_cookie('st_auth', path='/')
+    return resp
+
+
+@app.route('/logout')
+def logout_page():
+    resp = redirect('/login')
+    resp.delete_cookie('st_auth', path='/')
+    return resp
 
 
 @app.after_request
@@ -1448,6 +1587,25 @@ def _library_play_song(row):
     if song is None:
         return None, None
     source = row['source']
+    if _is_preview(song):
+        # the stored track is only a preview clip: try once to heal it to a
+        # full recording (library ignored, so the stored preview cannot win
+        # again); if a full version is found it overwrites the preview row
+        fresh = _match_entry(
+            {'title': row['title'], 'artist': row['artist'],
+             'duration_ms': row['duration_ms']},
+            [s for s in ['JBSouMusicClient', 'MiguMusicClient',
+                         'BodianMusicClient', 'TuneHubMusicClient']
+             if s in SUPPORTED_SOURCES],
+            playlist=row.get('playlist'), use_library=False)
+        if fresh and not _is_preview(fresh[0]):
+            song, source = fresh
+            try:
+                _library.save_track(song, source, playlist=row.get('playlist'))
+            except Exception:
+                pass
+            return song, source
+        # no full version anywhere: fall through and play the preview as-is
     url = getattr(song, 'download_url', None)
     alive = False
     if isinstance(url, str) and url.startswith('http'):
@@ -1805,8 +1963,10 @@ def api_stream(token):
             resp.headers['Access-Control-Allow-Origin'] = '*'
             return resp
         # no cache yet: start a background download on the first request
-        # of a play; this playback still proxies the upstream
-        if not request.headers.get('Range'):
+        # of a play; this playback still proxies the upstream. Preview clips
+        # are never cached: a cached 29s clip would keep serving as "the
+        # song" and block a later full-version match from being stored.
+        if not request.headers.get('Range') and not _is_preview(song):
             threading.Thread(target=_cache_download,
                              args=(track_id, url, dict(entry['headers']),
                                    entry['cookies'], ext), daemon=True).start()

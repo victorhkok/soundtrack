@@ -1,6 +1,24 @@
 'use strict';
 
 /* ------------------------------------------------------------------ */
+/* auth: v4.1 form login — session expired (401) goes back to /login
+   instead of failing silently; the 退出 button clears the session.  */
+/* ------------------------------------------------------------------ */
+(function () {
+  const _fetch = window.fetch.bind(window);
+  let _redirecting = false;
+  window.fetch = function (url, opts) {
+    return _fetch(url, opts).then((res) => {
+      if (res.status === 401 && !_redirecting) {
+        _redirecting = true;
+        location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+      }
+      return res;
+    });
+  };
+})();
+
+/* ------------------------------------------------------------------ */
 /* state + refs                                                        */
 /* ------------------------------------------------------------------ */
 const $ = (s) => document.querySelector(s);
@@ -295,7 +313,7 @@ function rowInner(t) {
     <div class="r-album">${esc(t.album) || '—'}</div>
     <div class="r-dur">${esc(t.duration) || '—'}</div>
     <div class="r-size ${t.lossless ? 'lossless' : ''}">${esc(t.file_size) || '—'}</div>
-    <div class="r-src"><span class="tag">${esc(t.source)}</span>${t.approx ? '<span class="tag approx" title="只找到不同版本（Remix / Live 等）">近似</span>' : ''}</div>
+    <div class="r-src"><span class="tag">${esc(t.source)}</span>${t.approx ? '<span class="tag approx" title="只找到不同版本（Remix / Live 等）">近似</span>' : ''}${t.preview_only ? '<span class="tag preview" title="这个音源只有约30秒试听，不是完整版">仅试听</span>' : ''}</div>
     <div class="r-act">
       <button class="a-play" title="播放">${ICON_PLAY}</button>
       <button class="a-dl" title="下载">${ICON_DL}</button>
@@ -1071,7 +1089,7 @@ function libRowInner(t) {
     <div class="r-album">${esc(t.album) || '—'}</div>
     <div class="r-dur">${esc(t.duration) || '—'}</div>
     <div class="r-size ${t.lossless ? 'lossless' : ''}">${esc(t.file_size) || '—'}</div>
-    <div class="r-src"><span class="tag">${esc(t.source)}</span></div>
+    <div class="r-src"><span class="tag">${esc(t.source)}</span>${t.preview_only ? '<span class="tag preview" title="这个音源只有约30秒试听，不是完整版">仅试听</span>' : ''}</div>
     <div class="r-act">
       <button class="a-play" title="播放">${ICON_PLAY}</button>
       <button class="a-dl" title="下载">${ICON_DL}</button>
@@ -1109,7 +1127,7 @@ function renderLibRows(list) {
     const t = { libId: row.id, song_name: row.title, singers: row.artist,
       album: row.album, duration: row.duration, file_size: row.file_size,
       source: row.source_label || row.source, cover_url: row.cover_url,
-      lossless: !!row.lossless };
+      lossless: !!row.lossless, preview_only: !!row.preview_only };
     const li = document.createElement('li');
     li.className = 'row';
     li.dataset.libid = row.id;
@@ -1154,6 +1172,10 @@ function hideLibrary() {
 }
 
 $('#libBtn').onclick = showLibrary;
+$('#logoutBtn').onclick = async () => {
+  try { await fetch('/api/logout', { method: 'POST' }); } catch { /* ignore */ }
+  location.href = '/login';
+};
 $('#libClose').onclick = hideLibrary;
 $('#libFilter').oninput = () => {
   const q = $('#libFilter').value.trim().toLowerCase();

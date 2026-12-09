@@ -144,6 +144,50 @@ def _clean_song_dict(d):
     return out
 
 
+def is_preview_song_dict(d):
+    '''True when the audio behind this SongInfo dict is only a short preview
+    clip (e.g. Bodian ~29s/60s audition, JBSou ~30s/45s clip) rather than the
+    full recording. Three independent signals, most reliable first:
+    1. Bodian's official checkRight API says so: raw download data.status
+       == 3 ("restricted to preview playback only") — the API itself flags it.
+    2. Kuwo audition URL: resource/pay3_v2/<rid>_<clip_seconds>_… — the clip
+       length is in the filename; a clip far shorter than the song is a preview.
+    3. Size-vs-duration sanity (mp3, any source): full mp3s in this library
+       measure >= 1.1x the bytes of a 128k file of the same duration, while
+       preview clips measure 0.09–0.27x; 0.5x sits in the empty gap between
+       them. Genuine short songs are safe: their own duration_s is short,
+       so the ratio stays ~1.
+    Duration metadata alone is NOT a signal: Bodian reports the full song
+    duration (223s) for a 29s clip, and audition.duration is the full length
+    too. File size alone is NOT a signal either: 0.44MB is a full 29s song.
+    app.py's _is_preview() is the SongInfo adapter for this same rule.'''
+    try:
+        raw = d.get('raw_data') or {}
+        dl = (raw.get('download') or {}) if isinstance(raw, dict) else {}
+        data = (dl.get('data') or {}) if isinstance(dl, dict) else {}
+        if str(data.get('status')) == '3':
+            return True
+    except Exception:
+        pass
+    try:
+        url = str(d.get('download_url') or '')
+        m = re.search(r'pay3_v2/\d+_(\d+)_', url)
+        dur = int(float(d.get('duration_s') or 0))
+        if m and dur and int(m.group(1)) * 2 < dur:
+            return True
+    except Exception:
+        pass
+    try:
+        dur = int(float(d.get('duration_s') or 0))
+        size = int(d.get('file_size_bytes') or 0)
+        ext = str(d.get('ext') or '').lower().lstrip('.')
+        if dur >= 60 and size > 0 and ext == 'mp3' and size < 0.5 * dur * 16000:
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def song_to_record(song_info, source, playlist=None):
     '''Serialize a SongInfo into a library row dict (without id/timestamps).'''
     if isinstance(song_info, dict):
@@ -264,6 +308,11 @@ def list_tracks(query=None, limit=200, offset=0):
         rows = [dict(zip(cols, r)) for r in cur.fetchall()]
         total = db.execute('SELECT COUNT(*) FROM tracks').fetchone()[0]
         for r in rows:
+            try:
+                r['preview_only'] = 1 if is_preview_song_dict(
+                    json.loads(r.get('song_json') or '{}')) else 0
+            except Exception:
+                r['preview_only'] = 0
             r.pop('song_json', None)
         return {'total': total, 'tracks': rows}
 
