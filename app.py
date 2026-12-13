@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "5.2"
+VERSION = "5.3"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -504,9 +504,18 @@ def _match_sources():
 SEARCH_SIZE_PER_SOURCE = 8       # how many tracks to try to resolve per source
 SEARCH_LOCAL_LIMIT = 20        # v4.8: local library rows shown first, at most
 SEARCH_TOTAL_CAP = 40          # v4.8: total results per search (local + network)
-PER_SOURCE_TIMEOUT = 60          # seconds before a hanging source is abandoned
-                                 # (aggregators that work from overseas egress,
-                                 # e.g. JBSou, need ~40s for a full page)
+PER_SOURCE_TIMEOUT = 15          # v5.3: primary search wave budget; the old
+                                 # 60s made every search wait for the slowest
+                                 # of all 52 sources when results were < cap
+SEARCH_FALLBACK_TIMEOUT = 20     # second wave, only when primary is thin
+SEARCH_FALLBACK_MIN_RESULTS = 8  # start wave 2 only below this many results
+# v5.3 fast allocation: search used to start ALL 52 supported sources at
+# once (the 'default' flag was ignored), each resolving up to 8 candidates.
+# Now wave 1 is the sources that actually work for this account/egress;
+# the remaining sources are a fallback wave, not the default.
+SEARCH_PRIMARY_SOURCES = ['NeteaseMusicClient', 'KugouMusicClient',
+                          'JBSouMusicClient', 'MiguMusicClient',
+                          'BodianMusicClient', 'TuneHubMusicClient']
 RESULT_EXT_TO_MIME = {
     'mp3': 'audio/mpeg', 'flac': 'audio/flac', 'wav': 'audio/wav',
     'm4a': 'audio/mp4', 'aac': 'audio/aac', 'ape': 'audio/x-ape', 'ogg': 'audio/ogg',
@@ -656,7 +665,7 @@ def _track_payload(song_info, token):
 # ---------------------------------------------------------------------------
 # streaming search: drive musicdl per result, emit each track as it resolves
 # ---------------------------------------------------------------------------
-def search_stream(keyword, sources):
+def search_stream(keyword, sources, fallback_sources=None):
     '''Generator yielding SSE messages. Local library hits go first, then
     every source runs concurrently; each resolved track is pushed the
     moment musicdl appends it to its result list.'''
@@ -665,6 +674,7 @@ def search_stream(keyword, sources):
     seen_lock = threading.Lock()
     active = {'n': 0}
     stop = {'flag': False}   # v4.8: set once the result cap is hit
+    fallback_pending = {'flag': bool(fallback_sources)}
 
     def emit(event, data):
         out.put(f'event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n')
@@ -702,7 +712,7 @@ def search_stream(keyword, sources):
         except Exception:
             continue
 
-    def run_source(source):
+    def run_source(source, timeout=PER_SOURCE_TIMEOUT):
         try:
             client = MANAGER.client(source)
             progress = _NullProgress()
@@ -722,7 +732,7 @@ def search_stream(keyword, sources):
                 t.start()
                 threads.append(t)
 
-            deadline = time.time() + PER_SOURCE_TIMEOUT
+            deadline = time.time() + timeout
             cursors = [0] * len(buckets)
             count = 0
             while True:
@@ -743,20 +753,28 @@ def search_stream(keyword, sources):
         finally:
             with seen_lock:
                 active['n'] -= 1
-                if active['n'] == 0:
+                if active['n'] == 0 and not fallback_pending['flag']:
                     out.put(None)  # sentinel: all sources finished
 
     valid = [s for s in SOURCE_ORDER if s in sources]
-    if not valid:
+    fallback = [s for s in SOURCE_ORDER
+                if s in (fallback_sources or []) and s not in valid]
+    if not valid and not fallback:
         yield 'event: done\ndata: {"count": 0}\n\n'
         return
 
-    active['n'] = len(valid)
-    for source in valid:
-        emit('source_start', {'source': source,
-                              'label': SUPPORTED_SOURCES[source]['label']})
-        threading.Thread(target=run_source, args=(source,), daemon=True).start()
+    def start_wave(wave, timeout):
+        with seen_lock:
+            active['n'] += len(wave)
+        for source in wave:
+            emit('source_start', {'source': source,
+                                  'label': SUPPORTED_SOURCES[source]['label']})
+            threading.Thread(target=run_source, args=(source, timeout),
+                             daemon=True).start()
 
+    start_wave(valid, PER_SOURCE_TIMEOUT)
+    primary_done = 0
+    fallback_started = False
     total = 0
     while True:
         msg = out.get()
@@ -764,7 +782,24 @@ def search_stream(keyword, sources):
             break
         if msg.startswith('event: result'):
             total += 1
+        if msg.startswith('event: source_done') or msg.startswith('event: source_error'):
+            try:
+                done_source = json.loads(msg.split('data: ', 1)[1]).get('source')
+            except Exception:
+                done_source = None
+            if done_source in valid:
+                primary_done += 1
         yield msg
+        # Wave 2 only when wave 1 finished thin; otherwise the search ends
+        # with the primary sources instead of waiting on 46 extra sites.
+        if (not fallback_started and fallback and valid
+                and primary_done >= len(valid)):
+            fallback_started = True
+            fallback_pending['flag'] = False
+            if total < SEARCH_FALLBACK_MIN_RESULTS:
+                start_wave(fallback, SEARCH_FALLBACK_TIMEOUT)
+            elif active['n'] == 0:
+                out.put(None)
         if total >= SEARCH_TOTAL_CAP:
             # v4.8: enough results — stop the network race early instead of
             # waiting up to 60s for the slowest source; its threads are
@@ -1886,16 +1921,18 @@ def api_kugou_status():
 @app.route('/api/search')
 def api_search():
     keyword = (request.args.get('q') or '').strip()
-    # v4.3: sources are auto-selected server-side (live health + region);
-    # the client no longer sends a source list and the UI has no picker.
-    sources = _auto_sources()
+    # v5.3: wave 1 = primary sources only; the other supported sources
+    # are fallback wave 2 (started only if wave 1 returns < 8 results).
+    sources = _auto_sources(SEARCH_PRIMARY_SOURCES)
+    fallback_sources = _auto_sources(
+        [s for s in SUPPORTED_SOURCES if s not in SEARCH_PRIMARY_SOURCES])
     if not keyword:
         return jsonify({'error': '请输入搜索关键词'}), 400
 
     @stream_with_context
     def generate():
         yield 'retry: 10000\n\n'
-        for msg in search_stream(keyword, sources):
+        for msg in search_stream(keyword, sources, fallback_sources):
             yield msg
 
     return Response(generate(), mimetype='text/event-stream',
