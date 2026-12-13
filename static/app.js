@@ -222,8 +222,8 @@ let audioCtx = null, analyser = null, srcNode = null, vizData = null, vizRAF = n
 
 // the spectrum canvas is hidden below 1200px anyway; on iOS the graph also
 // breaks background playback, so only build it on a wide desktop browser
-const HAS_VIZ = window.matchMedia('(min-width: 1201px)').matches &&
-  !/iPad|iPhone|iPod/.test(navigator.userAgent || '');
+const HAS_VIZ = false; // v7.2: direct CDN playback has no CORS; the
+// Web Audio graph would mute it, so the visualizer stays off.
 
 function ensureAudioGraph() {
   if (!HAS_VIZ || audioCtx) return;
