@@ -607,3 +607,22 @@ body.is-playing .srcbar{max-height:0;opacity:0;overflow:hidden}
 
 /* v7.4: [hidden] must win over svg display rules (play+pause both showed) */
 [hidden]{display:none!important}
+
+/* v7.8: desktop player like reference - transport left, title center,
+   thin progress bottom, volume right */
+@media (min-width:821px){
+  .player{display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"transport meta right" "seek seek seek";gap:4px 18px;align-items:center;padding:8px 20px 10px}
+  .np-center{display:contents}
+  .np-center .transport{grid-area:transport;gap:14px}
+  .np-meta{grid-area:meta;min-width:0}
+  .np-right{grid-area:right;display:flex;align-items:center;gap:14px}
+  .np-center .seek{grid-area:seek}
+  .viz{display:none}
+  .np-cover{width:42px;height:42px}
+  .t-btn{width:34px;height:34px;color:#ccc}
+  .t-btn.play{width:40px;height:40px;background:#fff;color:#111}
+  .seek-track{height:3px;background:#333}
+  .seek-fill{background:var(--netease-red)}
+  .seek-knob{width:11px;height:11px;background:#fff;border:2px solid var(--netease-red)}
+  .time{color:#888;font-size:11px}
+}
