@@ -1509,13 +1509,13 @@ async function openDiscover() {
   document.getElementById('searchHead').hidden = true;
   document.getElementById('placeholder').hidden = true;
   box.hidden = false;
-  box.innerHTML = discoverSubbar('recommend') + '<p class="modal-hint">同步网易云发现页…</p>';
-  wireDiscoverSubbar(box);
+  showSubbar('recommend');
+  box.innerHTML = '<p class="modal-hint">同步网易云发现页…</p>';
   const d = await fetch('/api/discover').then(r => r.json()).catch(() => null);
   if (!d || (!d.playlists.length && !d.songs.length)) {
     box.innerHTML = '<p class="modal-hint">同步失败，稍后再试</p>'; return;
   }
-  let html = discoverSubbar('recommend') + '<h3 class="disc-title">热门推荐</h3><div class="disc-grid">';
+  let html = '<h3 class="disc-title">热门推荐</h3><div class="disc-grid">';
   d.playlists.forEach(pl => {
     html += `<div class="disc-card" data-plid="${pl.id}">
       <img src="${pl.cover}?param=200y200" alt="" loading="lazy">
@@ -1529,7 +1529,6 @@ async function openDiscover() {
       <div><div>${esc(t.title)}</div><div class="disc-meta">${esc(t.artist)}</div></div></li>`;
   });
   box.innerHTML = html + '</ul>';
-  wireDiscoverSubbar(box);
   box.querySelectorAll('.disc-card').forEach(c => c.onclick = async () => {
     box.hidden = true;
     const data = await fetch('/api/playlist/import', { method: 'POST',
@@ -1554,6 +1553,7 @@ async function openToplist() {
   document.getElementById('searchHead').hidden = true;
   document.getElementById('placeholder').hidden = true;
   box.hidden = false;
+  showSubbar('toplist');
   box.innerHTML = '<p class="modal-hint">同步网易云排行榜…</p>';
   const d = await fetch('/api/toplist').then(r => r.json()).catch(() => null);
   if (!d || !d.charts.length) { box.innerHTML = '<p class="modal-hint">同步失败，稍后再试</p>'; return; }
@@ -1644,19 +1644,18 @@ function wireDiscoverSubbar(box) {
 async function openDiscoverSection(section) {
   const box = document.getElementById('discover');
   box.hidden = false;
-  box.innerHTML = discoverSubbar(section) + '<p class="modal-hint">同步中…</p>';
-  wireDiscoverSubbar(box);
+  showSubbar(section);
+  box.innerHTML = '<p class="modal-hint">同步中…</p>';
   const d = await fetch(`/api/discover/${section}`).then(r => r.json()).catch(() => null);
   if (!d || !d.items.length) {
-    box.innerHTML = discoverSubbar(section) + '<p class="modal-hint">同步失败，稍后再试</p>';
-    wireDiscoverSubbar(box); return;
+    box.innerHTML = '<p class="modal-hint">同步失败，稍后再试</p>';
+    return;
   }
-  box.innerHTML = discoverSubbar(section) + '<div class="disc-grid" style="margin-top:18px">' +
+  box.innerHTML = '<div class="disc-grid" style="margin-top:18px">' +
     d.items.map(it => `<div class="disc-card" data-id="${it.id}" data-kind="${it.kind}" data-name="${esc(it.name)}">
       <img src="${it.cover}?param=200y200" alt="" loading="lazy">
       <div class="disc-name">${esc(it.name)}</div>
       <div class="disc-meta">${esc(it.meta || '')}</div></div>`).join('') + '</div>';
-  wireDiscoverSubbar(box);
   box.querySelectorAll('.disc-card').forEach(c => c.onclick = async () => {
     if (c.dataset.kind === 'playlist') {
       box.hidden = true;
@@ -1672,3 +1671,19 @@ async function openDiscoverSection(section) {
     }
   });
 }
+
+
+/* v1.0.0.6: persistent discover subbar */
+function showSubbar(active) {
+  const bar = document.getElementById('discSubbar');
+  bar.innerHTML = discoverSubbar(active).replace('<div class="disc-subbar">', '').replace(/<\/div>$/, '');
+  bar.hidden = false;
+  wireDiscoverSubbar(bar);
+}
+document.querySelectorAll('.mainnav button').forEach(b => {
+  b.addEventListener('click', () => {
+    if (b.dataset.nav !== 'discover' && b.dataset.nav !== 'hot') {
+      document.getElementById('discSubbar').hidden = true;
+    }
+  });
+});
