@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "7.4"
+VERSION = "7.5"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -1902,6 +1902,23 @@ def _issue_auth_cookie(resp):
     if getattr(request, '_auth_via_basic', False) and request.remote_addr not in ('127.0.0.1', '::1'):
         resp.set_cookie('st_auth', _cookie_for(request._auth_user),
                         max_age=30 * 24 * 3600, httponly=True, samesite='Lax', path='/')
+    # v7.5: gzip text responses; hard refresh pulls ~99KB of html/css/js
+    # through the tunnel uncompressed otherwise (~25KB gzipped).
+    try:
+        if ('gzip' in (request.headers.get('Accept-Encoding') or '')
+                and resp.status_code == 200 and not resp.direct_passthrough
+                and (resp.content_type or '').split(';')[0] in (
+                    'text/html', 'text/css', 'application/javascript',
+                    'text/javascript', 'application/json')
+                and 'Content-Encoding' not in resp.headers):
+            data = resp.get_data()
+            if len(data) > 1024:
+                import gzip as _gzip
+                resp.set_data(_gzip.compress(data, compresslevel=6))
+                resp.headers['Content-Encoding'] = 'gzip'
+                resp.headers['Vary'] = 'Accept-Encoding'
+    except Exception:
+        pass
     return resp
 
 
