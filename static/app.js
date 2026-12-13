@@ -103,8 +103,7 @@ function runSearch() {
   $('#results').innerHTML = '';
   $('#placeholder').hidden = true;
   $('#resultsHead').hidden = false;
-  $('#searchHead').hidden = false;
-  searchPage = 0; applySearchPage();
+  $('#searchHead').hidden = true;
   // v4.8: the button stays enabled while searching — a new keyword starts
   // a new search at once (the old stream is closed above). Disabling it
   // was why "换关键词无法搜索" while the first search was still running.
@@ -857,8 +856,7 @@ function openExistingPlaylist(data) {
   $('#results').innerHTML = '';
   $('#placeholder').hidden = true;
   $('#resultsHead').hidden = false;
-  $('#searchHead').hidden = false;
-  searchPage = 0; applySearchPage();
+  $('#searchHead').hidden = true;
 
   $('#plBar').hidden = false;
   $('#plName').textContent = data.name || '导入的歌单';
@@ -907,8 +905,7 @@ function startPlaylist(data) {
   $('#results').innerHTML = '';
   $('#placeholder').hidden = true;
   $('#resultsHead').hidden = false;
-  $('#searchHead').hidden = false;
-  searchPage = 0; applySearchPage();
+  $('#searchHead').hidden = true;
 
   $('#plBar').hidden = false;
   $('#plName').textContent = data.name || '导入的歌单';
@@ -1171,8 +1168,7 @@ async function showLibrary() {
   $('#results').innerHTML = '';
   $('#placeholder').hidden = true;
   $('#resultsHead').hidden = false;
-  $('#searchHead').hidden = false;
-  searchPage = 0; applySearchPage();
+  $('#searchHead').hidden = true;
   $('#plBar').hidden = true;
   $('#libBar').hidden = false;
   $('#libFilter').value = '';
@@ -1412,4 +1408,27 @@ document.getElementById('myMusicClose').onclick = () => document.getElementById(
 document.getElementById('myMusicImport').onclick = () => {
   document.getElementById('myMusicPanel').classList.remove('open');
   document.getElementById('importBtn').click();
+};
+
+
+/* v9.1: download whole playlist */
+document.getElementById('plDownloadAll').onclick = async (e) => {
+  const btn = e.target;
+  const rows = [...document.querySelectorAll('#results .track[data-token]')];
+  if (!rows.length) { toast('还没有可下载的歌曲'); return; }
+  btn.disabled = true;
+  let done = 0;
+  for (const row of rows) {
+    const token = row.dataset.token;
+    const a = document.createElement('a');
+    a.href = `/api/download/${token}`;
+    a.download = '';
+    document.body.appendChild(a); a.click(); a.remove();
+    done++;
+    btn.textContent = `下载中 ${done}/${rows.length}`;
+    await new Promise(r => setTimeout(r, 800));
+  }
+  btn.textContent = '下载整个歌单';
+  btn.disabled = false;
+  toast(`已开始下载 ${done} 首`);
 };
