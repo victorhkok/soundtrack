@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "6.8"
+VERSION = "6.9"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -1452,7 +1452,7 @@ def _search_source_once(source, keyword, entry, budget):
 
 
 def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
-                 use_library=True, global_timeout=None, use_cache=True):
+                 use_library=True, global_timeout=None, use_cache=True, min_score=0.75):
     """Match one playlist entry against the sources — in PARALLEL (v4.3).
 
     v4.2 tried sources one after another, each burning up to 15s: a
@@ -1525,9 +1525,9 @@ def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
 
     # normal quality first; a lossless match is only the fallback when no
     # standard-quality version was found anywhere
-    if best_score < 0.75 and best_lq_score >= 0.75:
+    if best_score < min_score and best_lq_score >= min_score:
         best, best_score = best_lq, best_lq_score
-    if best_score >= 0.75:
+    if best_score >= min_score:
         with CACHE_LOCK:
             MATCH_CACHE[key] = best
         try:
@@ -1567,8 +1567,10 @@ def _resolve_stream(job):
             # replace it; it is only the fallback if nothing better is found
             if _is_preview(song) or _is_lossless(song):
                 pre_preview[e['index']] = (song, (row or {}).get('source') or sources[0])
-            else:
+            elif (row or {}).get('source') in sources:
                 pre_hit[e['index']] = (song, (row or {}).get('source') or sources[0])
+            # v6.9: library hits from blocked aggregators (JBSou etc.)
+            # carry dead links; send them through network matching again.
     for index in sorted(pre_hit):
         song, source = pre_hit[index]
         token = REGISTRY.add(song, source)
@@ -2348,11 +2350,51 @@ def api_playlists():
     return jsonify({'playlists': _library.list_playlists(_current_user())})
 
 
+_PRERESOLVE_LAST = {}
+_PRERESOLVE_LOCK = threading.Lock()
+
+
+def _preresolve_playlist(pid, entries):
+    '''v6.9: background-convert old-source playlist entries to current
+    sources so tapping a song does not wait on re-resolution.'''
+    sources = _auto_sources(_match_sources())
+    done = 0
+    for e in entries or []:
+        try:
+            row = _library.find_track(e['title'], e.get('artist', ''),
+                                      int(e.get('duration_ms') or 0))
+            if row and row.get('source') in sources:
+                continue
+            hit = _match_entry({'title': e['title'],
+                                'artist': e.get('artist', ''),
+                                'duration_ms': int(e.get('duration_ms') or 0)},
+                               sources, per_source_timeout=8.0,
+                               use_library=False, use_cache=False)
+            if not hit and e.get('artist'):
+                hit = _match_entry({'title': e['title'], 'artist': '',
+                                    'duration_ms': 0},
+                                   sources, per_source_timeout=8.0,
+                                   use_library=False, use_cache=False,
+                                   min_score=0.6)
+            if hit:
+                _library.save_track(hit[0], hit[1])
+                done += 1
+        except Exception:
+            continue
+    _timing_log(f'playlist preresolve pid={pid} converted={done}')
+
+
 @app.route('/api/playlists/<int:pid>')
 def api_playlist_get(pid):
     row = _library.get_playlist(_current_user(), pid)
     if not row:
         return jsonify({'error': 'not found'}), 404
+    with _PRERESOLVE_LOCK:
+        last = _PRERESOLVE_LAST.get(pid, 0)
+        if time.time() - last > 3600:
+            _PRERESOLVE_LAST[pid] = time.time()
+            threading.Thread(target=_preresolve_playlist,
+                             args=(pid, row['entries']), daemon=True).start()
     return jsonify(row)
 
 
@@ -2593,8 +2635,15 @@ def _refresh_entry(entry):
         fresh = _match_entry(entry_data, sources,
                              per_source_timeout=10.0, use_library=False,
                              use_cache=False)
+    if not fresh and artist:
+        # v6.9: title+artist can miss (wrong/extra artist in old playlist
+        # data); retry title-only with a looser score.
+        fresh = _match_entry({'title': title, 'artist': '', 'duration_ms': 0},
+                             sources, per_source_timeout=8.0,
+                             use_library=False, use_cache=False, min_score=0.6)
     _timing_log(f'stream refresh sec={time.time()-refresh_t0:.2f} ok={bool(fresh)} title={title!r}')
     if not fresh:
+        entry['_refresh_failed_at'] = time.time()
         return False
     new_song, source = fresh
     try:
@@ -2701,6 +2750,8 @@ def api_stream(token):
     except Exception:
         # the stored link went stale (expired/signed URL) — re-resolve once
         # and retry with the fresh link instead of failing the playback
+        if time.time() - entry.get('_refresh_failed_at', 0) < 60:
+            return 'upstream error', 502
         if not _refresh_entry(entry):
             return 'upstream error', 502
         url = getattr(entry['song_info'], 'download_url', None)
