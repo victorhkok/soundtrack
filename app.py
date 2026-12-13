@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "5.4"
+VERSION = "5.5"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -484,8 +484,10 @@ def _auto_sources(candidates=None):
     return sorted(pool, key=key)
 
 
-MATCH_SOURCES = ['JBSouMusicClient', 'MiguMusicClient',
-                 'BodianMusicClient', 'TuneHubMusicClient']
+# v5.5: only complete-song official sources. Bodian/JBSou/TuneHub and the
+# other aggregators are blocked: they too often return preview clips.
+MATCH_SOURCES = ['NeteaseMusicClient', 'KugouMusicClient', 'MiguMusicClient']
+BLOCKED_SOURCES = {'BodianMusicClient', 'JBSouMusicClient', 'TuneHubMusicClient'}
 
 
 def _match_sources():
@@ -497,8 +499,6 @@ def _match_sources():
     _match_entry keeps the first confident match. When no VIP cookie
     is set, the list is exactly the original MATCH_SOURCES.
     '''
-    if _netease_cookies():
-        return MATCH_SOURCES + ['NeteaseMusicClient']
     return list(MATCH_SOURCES)
 
 SEARCH_SIZE_PER_SOURCE = 4       # v5.4: fewer candidates per source; each
@@ -515,8 +515,7 @@ SEARCH_FALLBACK_MIN_RESULTS = 5  # start wave 2 only below this many results
 # Now wave 1 is the sources that actually work for this account/egress;
 # the remaining sources are a fallback wave, not the default.
 SEARCH_PRIMARY_SOURCES = ['NeteaseMusicClient', 'KugouMusicClient',
-                          'JBSouMusicClient', 'MiguMusicClient',
-                          'BodianMusicClient', 'TuneHubMusicClient']
+                          'MiguMusicClient']
 RESULT_EXT_TO_MIME = {
     'mp3': 'audio/mpeg', 'flac': 'audio/flac', 'wav': 'audio/wav',
     'm4a': 'audio/mp4', 'aac': 'audio/aac', 'ape': 'audio/x-ape', 'ogg': 'audio/ogg',
@@ -697,6 +696,8 @@ def search_stream(keyword, sources, fallback_sources=None):
             url = getattr(song, 'download_url', None)
             if not isinstance(url, str) or not url.startswith('http'):
                 continue
+            if _is_preview(song):
+                continue  # v5.5: incomplete preview clips are blocked
             ident = str(getattr(song, 'identifier', None))
             with seen_lock:
                 if ident in seen_identifiers:
@@ -840,6 +841,8 @@ def _drain(buckets, cursors, source, seen, lock, emit):
         while cursors[i] < len(bucket):
             song_info = bucket[cursors[i]]
             cursors[i] += 1
+            if _is_preview(song_info):
+                continue  # v5.5: incomplete preview clips are blocked
             try:
                 ident = str(getattr(song_info, 'identifier', None))
                 with lock:
@@ -1483,17 +1486,7 @@ def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
         except Exception:
             traceback.print_exc()
         return best
-    if best_pv_score >= 0.75:
-        # every source only has the preview: return it, flagged preview_only
-        # by _track_payload — but do NOT cache it, so the next search gets
-        # another chance to find a full recording
-        try:
-            _library.save_track(best_pv[0], best_pv[1], playlist=playlist)
-        except Exception:
-            traceback.print_exc()
-        return best_pv
-    if lib_preview is not None:
-        return lib_preview
+    # v5.5: preview-only matches are blocked, not returned as a fallback.
     return None
 
 
@@ -1580,16 +1573,9 @@ def _resolve_stream(job):
                         payload['track']['approx'] = approx
                         payload['preview_only'] = bool(payload['track'].get('preview_only'))
                     elif index in pre_preview:
-                        # network found nothing better than the library preview:
-                        # play the preview, flagged, instead of a miss
-                        song, source = pre_preview[index]
-                        token = REGISTRY.add(song, source)
-                        matched += 1
-                        payload = {'index': index, 'status': 'matched', 'matched': matched,
-                                   'total': total, 'track': _track_payload(song, token)}
-                        payload['approx'] = False
-                        payload['track']['approx'] = False
-                        payload['preview_only'] = True
+                        # v5.5: library preview clips are blocked; report a
+                        # miss instead of replaying an incomplete track.
+                        payload = {'index': index, 'status': 'miss', 'matched': matched, 'total': total}
                     else:
                         payload = {'index': index, 'status': 'miss', 'matched': matched, 'total': total}
                     yield 'event: item\ndata: ' + json.dumps(payload, ensure_ascii=False) + '\n\n'
@@ -1925,8 +1911,7 @@ def api_search():
     # v5.3: wave 1 = primary sources only; the other supported sources
     # are fallback wave 2 (started only if wave 1 returns < 8 results).
     sources = _auto_sources(SEARCH_PRIMARY_SOURCES)
-    fallback_sources = _auto_sources(
-        [s for s in SUPPORTED_SOURCES if s not in SEARCH_PRIMARY_SOURCES])
+    fallback_sources = []  # v5.5: only NetEase + Kugou + Migu run
     if not keyword:
         return jsonify({'error': '请输入搜索关键词'}), 400
 
@@ -2684,9 +2669,7 @@ def api_stream_refresh(token):
     artist = getattr(song, 'singers', '') or ''
     if not title:
         return jsonify({'error': '无法重新解析'}), 502
-    sources = [s for s in ['JBSouMusicClient', 'MiguMusicClient',
-                           'BodianMusicClient', 'TuneHubMusicClient']
-               if s in SUPPORTED_SOURCES]
+    sources = _match_sources()  # v5.5: NetEase + Kugou + Migu only
     fresh = _match_entry({'title': title, 'artist': artist,
                           'duration_ms': 0},
                          sources, use_library=False)
