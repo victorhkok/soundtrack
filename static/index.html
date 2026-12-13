@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>声轨 · Soundtrack</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ccircle cx=%2750%27 cy=%2750%27 r=%2742%27 fill=%27%23ec4141%27/%3E%3Ccircle cx=%2750%27 cy=%2750%27 r=%2714%27 fill=%27%23121212%27/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=1.0.0.2">
+<link rel="stylesheet" href="/static/style.css?v=1.0.0.3">
 </head>
 <body>
 <div class="grain"></div>
@@ -156,14 +156,14 @@
       <span class="time" id="lyrDur">0:00</span>
     </div>
     <div class="lyr-btns">
-      <button class="t-btn seek-btn" data-seek="-15" aria-label="快退15秒" title="快退 15 秒"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M11 5L4 12l7 7V5zm9 0l-7 7 7 7V5z" fill="currentColor" transform="scale(-1,1) translate(-24,0)"/></svg></button>
+      <button class="t-btn seek-btn" data-seek="-15" aria-label="快退15秒" title="快退 15 秒"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M11 5L4 12l7 7V5zm9 0l-7 7 7 7V5z" fill="currentColor"/></svg></button>
       <button id="lyrPrev" class="t-btn" aria-label="上一首"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M7 5v14M19 5L9 12l10 7z" fill="currentColor"/></svg></button>
       <button id="lyrPlay" class="t-btn play" aria-label="播放/暂停">
         <svg class="lyr-ic-play" viewBox="0 0 24 24" width="22" height="22"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>
         <svg class="lyr-ic-pause" viewBox="0 0 24 24" width="22" height="22" hidden><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>
       </button>
       <button id="lyrNext" class="t-btn" aria-label="下一首"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M17 5v14M5 5l10 7L5 19z" fill="currentColor"/></svg></button>
-      <button class="t-btn seek-btn" data-seek="15" aria-label="快进15秒" title="快进 15 秒"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M11 5L4 12l7 7V5zm9 0l-7 7 7 7V5z" fill="currentColor"/></svg></button>
+      <button class="t-btn seek-btn" data-seek="15" aria-label="快进15秒" title="快进 15 秒"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M11 5L4 12l7 7V5zm9 0l-7 7 7 7V5z" fill="currentColor" transform="scale(-1,1) translate(-24,0)"/></svg></button>
     </div>
   </div>
 </aside>
@@ -190,14 +190,14 @@
 
   <div class="np-center">
     <div class="transport">
-      <button class="t-btn seek-btn" data-seek="-15" aria-label="快退15秒" title="快退 15 秒"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M11 5L4 12l7 7V5zm9 0l-7 7 7 7V5z" fill="currentColor" transform="scale(-1,1) translate(-24,0)"/></svg></button>
+      <button class="t-btn seek-btn" data-seek="-15" aria-label="快退15秒" title="快退 15 秒"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M11 5L4 12l7 7V5zm9 0l-7 7 7 7V5z" fill="currentColor"/></svg></button>
       <button id="prevBtn" class="t-btn" aria-label="上一首"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M7 5v14M19 5L9 12l10 7z" fill="currentColor"/></svg></button>
       <button id="playBtn" class="t-btn play" aria-label="播放/暂停">
         <svg class="ic-play" viewBox="0 0 24 24" width="22" height="22"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>
         <svg class="ic-pause" viewBox="0 0 24 24" width="22" height="22" hidden><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>
       </button>
       <button id="nextBtn" class="t-btn" aria-label="下一首"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M17 5v14M5 5l10 7L5 19z" fill="currentColor"/></svg></button>
-      <button class="t-btn seek-btn" data-seek="15" aria-label="快进15秒" title="快进 15 秒"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M11 5L4 12l7 7V5zm9 0l-7 7 7 7V5z" fill="currentColor"/></svg></button>
+      <button class="t-btn seek-btn" data-seek="15" aria-label="快进15秒" title="快进 15 秒"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M11 5L4 12l7 7V5zm9 0l-7 7 7 7V5z" fill="currentColor" transform="scale(-1,1) translate(-24,0)"/></svg></button>
     </div>
     <div class="seek">
       <span class="time" id="curTime">0:00</span>
@@ -271,6 +271,6 @@
 </div>
 <audio id="audio" preload="none"></audio>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=1.0.0.2"></script>
+<script src="/static/app.js?v=1.0.0.3"></script>
 </body>
 </html>
