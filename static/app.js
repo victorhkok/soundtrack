@@ -1356,3 +1356,10 @@ document.querySelectorAll('.mainnav button').forEach((b) => {
     }
   };
 });
+
+
+/* v8.8: one-time invite code, one per user */
+document.getElementById('inviteBtn').onclick = async () => {
+  const d = await fetch('/api/invite/create', { method: 'POST' }).then(r => r.json()).catch(() => null);
+  if (d && d.code) prompt('你的一次性邀请码（只能用一次）', d.code);
+};

@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "8.7"
+VERSION = "8.8"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -1904,6 +1904,31 @@ def api_login():
 
 
 _CAPTCHAS = {}
+INVITES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'invites.json')
+
+def _invites():
+    try:
+        with open(INVITES_FILE, encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def _save_invites(invites):
+    os.makedirs(os.path.dirname(INVITES_FILE), exist_ok=True)
+    with open(INVITES_FILE, 'w', encoding='utf-8') as f:
+        json.dump(invites, f, ensure_ascii=False)
+
+@app.route('/api/invite/create', methods=['POST'])
+def api_invite_create():
+    user = _current_user()
+    invites = _invites()
+    for code, rec in invites.items():
+        if rec.get('created_by') == user and not rec.get('used_by'):
+            return jsonify({'code': code})
+    code = secrets.token_hex(4)
+    invites[code] = {'created_by': user, 'used_by': None}
+    _save_invites(invites)
+    return jsonify({'code': code})
 
 @app.route('/api/captcha')
 def api_captcha():
@@ -1923,9 +1948,11 @@ def api_register():
     password = data.get('password') or '123456'
     if not username or len(username) > 32 or '.' in username:
         return jsonify({'error': '用户名不合法'}), 400
-    invite = os.environ.get('INVITE_CODE', '')
-    if invite and not secrets.compare_digest(str(data.get('invite_code') or ''), invite):
-        return jsonify({'error': '邀请码不对'}), 403
+    code = str(data.get('invite_code') or '').strip()
+    invites = _invites()
+    rec = invites.get(code)
+    if not rec or rec.get('used_by'):
+        return jsonify({'error': '邀请码无效或已使用'}), 403
     if _CAPTCHAS.pop(data.get('captcha_token'), None) != data.get('captcha_answer'):
         return jsonify({'error': '验证码不对'}), 400
     secret = os.environ.get('TURNSTILE_SECRET_KEY', '')
@@ -1944,6 +1971,8 @@ def api_register():
     salt, h = _hash_pw(password)
     users[username] = {'salt': salt, 'hash': h}
     _save_registered(users)
+    invites[code]['used_by'] = username
+    _save_invites(invites)
     resp = jsonify({'ok': True, 'user': username})
     return _set_auth_cookie(resp, username)
 
