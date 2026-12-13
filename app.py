@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "5.8"
+VERSION = "5.9"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -642,6 +642,11 @@ def _is_preview(song):
         return False
 
 
+def _timing_log(message):
+    '''v5.9: one-line timing logs for locating slow search/playback.'''
+    print(f'[timing] {message}', flush=True)
+
+
 def _track_payload(song_info, token):
     '''Serialize a SongInfo into the minimal JSON the frontend needs.'''
     def s(v):
@@ -715,6 +720,7 @@ def search_stream(keyword, sources, fallback_sources=None):
             continue
 
     def run_source(source, timeout=PER_SOURCE_TIMEOUT):
+        source_t0 = time.time()
         try:
             client = MANAGER.client(source)
             progress = _NullProgress()
@@ -749,6 +755,7 @@ def search_stream(keyword, sources, fallback_sources=None):
             # final flush of anything that landed at the very end
             count += _drain(buckets, cursors, source, seen_identifiers, seen_lock, emit)
             timed_out = any(t.is_alive() for t in threads)
+            _timing_log(f'search source={source} keyword={keyword!r} sec={time.time()-source_t0:.2f} count={count} timed_out={timed_out}')
             emit('source_done', {'source': source, 'count': count, 'timed_out': timed_out})
         except Exception as err:
             emit('source_error', {'source': source, 'message': str(err)})
@@ -1760,6 +1767,7 @@ def _is_logged_in():
 
 @app.before_request
 def _require_auth():
+    request._timing_t0 = time.time()
     # healthcheck runs on loopback without credentials
     if request.remote_addr in ('127.0.0.1', '::1'):
         return None
@@ -1832,6 +1840,13 @@ def logout_page():
 
 @app.after_request
 def _issue_auth_cookie(resp):
+    try:
+        elapsed = time.time() - getattr(request, '_timing_t0', time.time())
+        path = re.sub(r'/(stream|cover|lyric)/[^/]+', r'/\1/<token>', request.path)
+        if path.startswith('/api/') or elapsed > 1:
+            _timing_log(f'http {request.method} {path} status={resp.status_code} handler_sec={elapsed:.2f} range={request.headers.get("Range") or "-"}')
+    except Exception:
+        pass
     # hand the browser a session cookie on its first Basic-Auth request, so
     # EventSource / <audio> / <img> keep working without re-sending Basic Auth
     if getattr(request, '_auth_via_basic', False) and request.remote_addr not in ('127.0.0.1', '::1'):
@@ -2516,6 +2531,7 @@ def _refresh_entry(entry):
     # 0:00 with no feedback meanwhile. Only if NetEase finds nothing do
     # we fall back to the full race.
     sources = _auto_sources(_match_sources())
+    refresh_t0 = time.time()
     entry_data = {'title': title, 'artist': artist, 'duration_ms': 0}
     fresh = None
     if _netease_cookies() and 'NeteaseMusicClient' in sources:
@@ -2524,6 +2540,7 @@ def _refresh_entry(entry):
     if not fresh:
         fresh = _match_entry(entry_data, sources,
                              per_source_timeout=10.0, use_library=False)
+    _timing_log(f'stream refresh sec={time.time()-refresh_t0:.2f} ok={bool(fresh)} title={title!r}')
     if not fresh:
         return False
     new_song, source = fresh
@@ -2599,9 +2616,11 @@ def api_stream(token):
     if range_header:
         upstream_headers['Range'] = range_header
 
+    stream_t0 = time.time()
     try:
         up = _upstream_get(url, headers=upstream_headers, cookies=entry['cookies'],
                            stream=True, timeout=(10, 30))
+        _timing_log(f'stream upstream sec={time.time()-stream_t0:.2f} status={up.status_code} range={range_header or "-"} song={getattr(song, "song_name", "")!r} source={entry.get("source")}')
         if up.status_code >= 400 and up.status_code != 416:
             up.close()
             raise ValueError(f'upstream status {up.status_code}')
@@ -2640,11 +2659,17 @@ def api_stream(token):
             resp_headers[h] = up.headers[h]
 
     def generate():
+        sent = 0
+        first_chunk_sec = None
         try:
             for chunk in up.iter_content(chunk_size=64 * 1024):
                 if chunk:
+                    if first_chunk_sec is None:
+                        first_chunk_sec = time.time() - stream_t0
+                    sent += len(chunk)
                     yield chunk
         finally:
+            _timing_log(f'stream body sec={time.time()-stream_t0:.2f} first_chunk_sec={first_chunk_sec if first_chunk_sec is None else round(first_chunk_sec, 2)} bytes={sent} range={range_header or "-"}')
             up.close()
 
     return Response(stream_with_context(generate()), status=up.status_code,
