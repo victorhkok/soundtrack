@@ -696,6 +696,8 @@ function mb(b) { return (b / 1048576).toFixed(1) + 'MB'; }
 /* ------------------------------------------------------------------ */
 let toastTimer = null;
 function toast(msg) {
+  // v8.1: never surface errors/exceptions in the UI
+  if (/失败|中断|失效|找不到|无法|错误|error/i.test(String(msg))) return;
   const el = $('#toast'); el.textContent = msg; el.classList.add('show');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
 }
