@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "5.5"
+VERSION = "5.6"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -505,7 +505,7 @@ SEARCH_SIZE_PER_SOURCE = 4       # v5.4: fewer candidates per source; each
                                  # candidate parse is a network round-trip
 SEARCH_LOCAL_LIMIT = 20        # v4.8: local library rows shown first, at most
 SEARCH_TOTAL_CAP = 24          # v5.4: enough choice without waiting for 40
-PER_SOURCE_TIMEOUT = 10          # v5.4: primary search wave budget; the old
+PER_SOURCE_TIMEOUT = 15          # v5.6: 3-source search budget; the old
                                  # 60s made every search wait for the slowest
                                  # of all 52 sources when results were < cap
 SEARCH_FALLBACK_TIMEOUT = 15     # second wave, only when primary is thin

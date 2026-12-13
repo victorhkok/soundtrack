@@ -660,7 +660,10 @@ class NeteaseMusicClient(BaseMusicClient):
         if lossless_quality_is_sufficient and song_info_flac.with_valid_download_url and (song_info_flac.ext in lossless_quality_definitions): song_info = song_info_flac
         else:
             if not search_result.get('name'): search_result.update(self._getsongmetainfo(song_id=song_id, request_overrides=request_overrides))
-            for music_quality in MUSIC_QUALITIES:
+            # v5.6: 8 quality tiers x one EAPI round-trip each made a
+            # failed official parse cost ~5.5s/song. Three tiers are enough
+            # to decide playability (lossless -> exhigh -> standard).
+            for music_quality in ('lossless', 'exhigh', 'standard'):
                 if song_info_flac.with_valid_download_url and MUSIC_QUALITIES.index(music_quality) >= MUSIC_QUALITIES.index(song_info_flac.raw_data.get('quality', MUSIC_QUALITIES[-1])): song_info = song_info_flac; break
                 params = {'ids': [song_id], 'level': music_quality, 'encodeType': ('mp4' if music_quality == 'dolby' else 'flac'), 'header': json.dumps({"os": "pc", "appver": "", "osver": "", "deviceId": "pyncm!", "requestId": str(random.randrange(20000000, 30000000))}), **({'immerseType': 'c51'} if music_quality == 'sky' else {})}
                 params = EapiCryptoUtils.encryptparams(url='https://interface3.music.163.com/eapi/song/enhance/player/url/v1', payload=params)
@@ -701,10 +704,11 @@ class NeteaseMusicClient(BaseMusicClient):
             # raised TypeError and zeroed the whole page; treat it as an
             # empty page instead so the other sources can still answer.
             _songs = ((resp2json(resp) or {}).get('result') or {}).get('songs') or []
-            for search_result_idx, search_result in enumerate(_songs):
-                # --update progress
-                progress.update(task_id, description=f'{self.source}._search >>> Start to process the {search_result_idx+1}th search result on page {page_no}', completed=search_result_idx+1, total=search_result_idx+1)
-                # --init song info
+            # v5.6: parse candidates in parallel. Sequential parsing meant
+            # one slow candidate (official fail + third-party chain, ~29s
+            # measured on ir4c) blocked every result behind it.
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            def _parse_candidate(search_result):
                 song_info = SongInfo(source=self.source, raw_data={'search': search_result, 'download': {}, 'lyric': {}, 'quality': MUSIC_QUALITIES[-1]})
                 if not lossless_quality_is_sufficient:
                     # Soundtrack v4.5: a custom VIP cookie is set, so the
@@ -718,19 +722,22 @@ class NeteaseMusicClient(BaseMusicClient):
                     # only if official yields no valid URL.
                     with suppress(Exception): song_info = self._parsewithofficialapiv1(search_result=search_result, song_info_flac=None, lossless_quality_is_sufficient=lossless_quality_is_sufficient, request_overrides=request_overrides)
                     if song_info is not None and song_info.with_valid_download_url:
-                        song_infos.append(song_info)
-                    else:
-                        song_info_flac = self._parsewiththirdpartapis(search_result=search_result, request_overrides=request_overrides)
-                        if song_info_flac.with_valid_download_url: song_infos.append(song_info_flac)
-                else:
-                    # --parse with third part apis
+                        return song_info
                     song_info_flac = self._parsewiththirdpartapis(search_result=search_result, request_overrides=request_overrides)
-                    # --parse with official apis
+                    return song_info_flac if song_info_flac.with_valid_download_url else None
+                else:
+                    song_info_flac = self._parsewiththirdpartapis(search_result=search_result, request_overrides=request_overrides)
                     with suppress(Exception): song_info = self._parsewithofficialapiv1(search_result=search_result, song_info_flac=song_info_flac, lossless_quality_is_sufficient=lossless_quality_is_sufficient, request_overrides=request_overrides)
-                    # --append to song_infos
-                    if (song_info := song_info if song_info.with_valid_download_url else song_info_flac).with_valid_download_url: song_infos.append(song_info)
-                # --judgement for search_size
-                if self.strict_limit_search_size_per_page and len(song_infos) >= self.search_size_per_page: break
+                    song_info = song_info if song_info.with_valid_download_url else song_info_flac
+                    return song_info if song_info.with_valid_download_url else None
+            candidates = _songs[:self.search_size_per_page] if self.strict_limit_search_size_per_page else _songs
+            with ThreadPoolExecutor(max_workers=max(1, min(4, len(candidates)))) as pool:
+                futures = [pool.submit(_parse_candidate, dict(r)) for r in candidates]
+                for search_result_idx, fut in enumerate(as_completed(futures)):
+                    progress.update(task_id, description=f'{self.source}._search >>> {search_result_idx+1} search results processed on page {page_no}', completed=search_result_idx+1, total=search_result_idx+1)
+                    with suppress(Exception):
+                        if (parsed := fut.result()) is not None:
+                            song_infos.append(parsed)
             # --update progress
             progress.update(task_id, description=f'{self.source}._search >>> {search_result_idx+1} search results processed on page {page_no}')
         # failure
