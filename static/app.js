@@ -1506,9 +1506,9 @@ async function openDiscover() {
   box.innerHTML = html + '</ul>';
   box.querySelectorAll('.disc-card').forEach(c => c.onclick = async () => {
     box.hidden = true;
-    const data = await fetch('/api/playlists/import', { method: 'POST',
+    const data = await fetch('/api/playlist/import', { method: 'POST',
       headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ input: `https://music.163.com/playlist?id=${c.dataset.plid}` })
+      body: JSON.stringify({ text: `https://music.163.com/playlist?id=${c.dataset.plid}` })
     }).then(r => r.json()).catch(() => null);
     if (data && data.job_id) startPlaylist(data);
   });
