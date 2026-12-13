@@ -708,3 +708,9 @@ body.is-playing .srcbar{max-height:0;opacity:0;overflow:hidden}
 .admin-btn{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);color:#ddd;border-radius:8px;padding:6px 12px;cursor:pointer;margin-left:6px}
 .admin-btn:hover{background:rgba(255,255,255,.12)}
 .admin-btn.danger{color:#ff7b7b;border-color:rgba(236,65,65,.4)}
+
+/* discover subbar */
+.disc-subbar{background:#c20c0c;border-radius:8px;display:flex;gap:6px;padding:6px 14px;flex-wrap:wrap}
+.disc-subbar button{background:none;border:none;color:#ffd7d7;padding:5px 16px;border-radius:999px;cursor:pointer;font-size:14px}
+.disc-subbar button.on{background:#9b0909;color:#fff}
+.disc-subbar button:hover{color:#fff}

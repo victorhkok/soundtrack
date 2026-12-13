@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "1.0.0.4"
+VERSION = "1.0.0.5"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -2619,6 +2619,42 @@ def api_discover():
     if playlists or songs:
         _DISCOVER_CACHE.update(ts=time.time(), data=data)
     return jsonify(data)
+
+
+@app.route('/api/discover/<section>')
+def api_discover_section(section):
+    headers = {'User-Agent': BROWSER_UA, 'Referer': 'https://music.163.com/'}
+    cookies = _netease_cookies()
+    urls = {
+        'playlist': 'https://music.163.com/api/playlist/list?cat=%E5%85%A8%E9%83%A8&order=hot&limit=30&offset=0',
+        'radio': 'https://music.163.com/api/djradio/hot?limit=30&offset=0',
+        'artist': 'https://music.163.com/api/artist/top?limit=30&offset=0',
+        'album': 'https://music.163.com/api/album/new?area=ALL&limit=30&offset=0',
+    }
+    if section not in urls:
+        return jsonify({'items': []})
+    try:
+        r = _http_get(urls[section], headers=headers, cookies=cookies, timeout=15).json()
+    except Exception:
+        return jsonify({'items': []})
+    items = []
+    if section == 'playlist':
+        for pl in r.get('playlists') or []:
+            items.append({'id': pl.get('id'), 'name': pl.get('name'), 'cover': pl.get('coverImgUrl'),
+                          'meta': f"{pl.get('trackCount') or ''} 首", 'kind': 'playlist'})
+    elif section == 'radio':
+        for d in r.get('djRadios') or []:
+            items.append({'id': d.get('id'), 'name': d.get('name'), 'cover': d.get('picUrl'),
+                          'meta': (d.get('dj') or {}).get('nickname', ''), 'kind': 'search'})
+    elif section == 'artist':
+        for a in r.get('artists') or []:
+            items.append({'id': a.get('id'), 'name': a.get('name'), 'cover': a.get('picUrl'),
+                          'meta': f"{a.get('albumSize') or ''} 张专辑", 'kind': 'search'})
+    elif section == 'album':
+        for a in r.get('albums') or []:
+            items.append({'id': a.get('id'), 'name': a.get('name'), 'cover': a.get('picUrl'),
+                          'meta': (a.get('artist') or {}).get('name', ''), 'kind': 'search'})
+    return jsonify({'items': items})
 
 
 @app.route('/api/toplist')
