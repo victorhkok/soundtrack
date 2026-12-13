@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "9.3"
+VERSION = "9.4"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -2583,6 +2583,20 @@ def api_discover():
     if playlists or songs:
         _DISCOVER_CACHE.update(ts=time.time(), data=data)
     return jsonify(data)
+
+
+@app.route('/api/toplist')
+def api_toplist():
+    '''Sync NetEase toplist charts.'''
+    headers = {'User-Agent': BROWSER_UA, 'Referer': 'https://music.163.com/'}
+    try:
+        r = _http_get('https://music.163.com/api/toplist', headers=headers,
+                      cookies=_netease_cookies(), timeout=15).json()
+        charts = [{'id': c.get('id'), 'name': c.get('name'), 'cover': c.get('coverImgUrl'),
+                   'update': c.get('updateFrequency')} for c in (r.get('list') or [])]
+        return jsonify({'charts': charts})
+    except Exception:
+        return jsonify({'charts': []})
 
 
 @app.route('/api/hot')

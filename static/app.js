@@ -1518,3 +1518,30 @@ async function openDiscover() {
     document.getElementById('searchForm').requestSubmit();
   });
 }
+
+
+/* v9.4: Toplist synced from NetEase */
+async function openToplist() {
+  exitPlaylist();
+  const box = document.getElementById('discover');
+  document.getElementById('results').innerHTML = '';
+  document.getElementById('searchHead').hidden = true;
+  document.getElementById('placeholder').hidden = true;
+  box.hidden = false;
+  box.innerHTML = '<p class="modal-hint">同步网易云排行榜…</p>';
+  const d = await fetch('/api/toplist').then(r => r.json()).catch(() => null);
+  if (!d || !d.charts.length) { box.innerHTML = '<p class="modal-hint">同步失败，稍后再试</p>'; return; }
+  box.innerHTML = '<h3 class="disc-title">云音乐榜单</h3><div class="disc-grid">' +
+    d.charts.map(c => `<div class="disc-card" data-plid="${c.id}">
+      <img src="${c.cover}?param=200y200" alt="" loading="lazy">
+      <div class="disc-name">${esc(c.name)}</div>
+      <div class="disc-meta">${esc(c.update || '')}</div></div>`).join('') + '</div>';
+  box.querySelectorAll('.disc-card').forEach(c => c.onclick = async () => {
+    box.hidden = true;
+    const data = await fetch('/api/playlist/import', { method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ text: `https://music.163.com/playlist?id=${c.dataset.plid}` })
+    }).then(r => r.json()).catch(() => null);
+    if (data && data.job_id) startPlaylist(data);
+  });
+}
