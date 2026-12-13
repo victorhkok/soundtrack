@@ -1380,9 +1380,16 @@ async function openMyMusic() {
   const panel = document.getElementById('myMusicPanel');
   panel.classList.add('open');
   const list = document.getElementById('myMusicList');
-  list.innerHTML = '<li class="history-empty">加载中…</li>';
+  const cached = JSON.parse(localStorage.getItem('myPlaylists') || '[]');
+  renderMyMusic(cached, panel, list);
   const res = await fetch('/api/playlists').then(r => r.json()).catch(() => null);
-  const rows = (res && res.playlists) || [];
+  const rows = (res && res.playlists) || cached;
+  localStorage.setItem('myPlaylists', JSON.stringify(rows));
+  renderMyMusic(rows, panel, list);
+  return;
+}
+
+function renderMyMusic(rows, panel, list) {
   if (!rows.length) { list.innerHTML = '<li class="history-empty">还没有导入歌单，点「+ 导入」添加</li>'; return; }
   list.innerHTML = '';
   rows.forEach((r, i) => {
