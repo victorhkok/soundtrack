@@ -27,6 +27,8 @@ services:
       KUGOU_TOKEN: ${KUGOU_TOKEN:-}
       KUGOU_USERID: ${KUGOU_USERID:-}
       KUGOU_COOKIES: ${KUGOU_COOKIES:-}
+      KUGOU_DFID: ${KUGOU_DFID:-}
+      KUGOU_MID: ${KUGOU_MID:-}
     volumes:
       # 左边是宿主机目录，右边是容器内下载目录；删容器不会丢歌
       - ./downloads:/app/downloads

@@ -318,13 +318,19 @@ class KugouMusicClient(BaseMusicClient):
         if lossless_quality_is_sufficient and song_info_flac.with_valid_download_url and (song_info_flac.ext in lossless_quality_definitions): song_info = song_info_flac
         else:
             with suppress(Exception): duration_in_secs = 0; duration_in_secs = float(search_result.get('duration', 0) or search_result.get('Duration', 0) or 0) or (float(search_result.get('timelen', 0) or 0) / 1000)
-            for music_quality in MUSIC_QUALITIES:
+            # With a logged-in token, flac/320/128 is enough to decide
+            # playability; trying every viper tier first only adds latency.
+            qualities = ('flac', '320', '128') if (self.default_cookies or request_overrides.get('cookies')) else MUSIC_QUALITIES
+            for music_quality in qualities:
                 if ('impersonate' not in (per_request_overrides := copy.deepcopy(request_overrides))) and self.enable_curl_cffi: per_request_overrides['impersonate'] = random.choice(self.cc_impersonates)
                 per_request_overrides['proxies'] = per_request_overrides.pop('proxies', None) or self._autosetproxies()
-                with suppress(Exception): download_result = None; download_result: dict = KugouMusicClientUtils.getsongurl(self.session, hash_value=song_id, quality=music_quality, request_overrides=per_request_overrides, cookies=copy.deepcopy(per_request_overrides.pop('cookies', None) or self.default_cookies))
+                with suppress(Exception): download_result = None; download_result: dict = KugouMusicClientUtils.getsongurl(self.session, hash_value=song_id, album_id=int(search_result.get('album_id') or search_result.get('albumid') or 0), album_audio_id=int(search_result.get('album_audio_id') or search_result.get('albumAudioId') or 0), quality=music_quality, request_overrides=per_request_overrides, cookies=copy.deepcopy(per_request_overrides.pop('cookies', None) or self.default_cookies))
                 download_url = safeextractfromdict(download_result, ['url'], '') or safeextractfromdict(download_result, ['backupUrl'], '')
                 download_url, md5_hex = list(download_url)[0] if download_url and isinstance(download_url, (list, tuple)) else download_url, hashlib.md5((str(song_id) + 'kgcloudv2').encode("utf-8")).hexdigest()
-                if not download_url or not str(download_url).startswith('http'): (resp := self.get(f"https://trackercdn.kugou.com/i/v2/?cdnBackup=1&behavior=download&pid=1&cmd=21&appid=1001&hash={song_id}&key={md5_hex}", **request_overrides)).raise_for_status(); download_result: dict = resp2json(resp=resp)
+                # Entitlement/login answers will not be fixed by the tracker
+                # CDN fallback; skip it instead of doubling every failure.
+                if isinstance(download_result, dict) and (download_result.get('status') == 2 or (download_result.get('error_code') or download_result.get('errcode')) in (20006, 20017, 20018, 20028)): break
+                if not download_url or not str(download_url).startswith('http'): (resp := self.get(f"https://trackercdn.kugou.com/i/v2/?cdnBackup=1&behavior=download&pid=1&cmd=21&appid=1001&hash={song_id}&key={md5_hex}", timeout=(3, 8), **request_overrides)).raise_for_status(); download_result: dict = resp2json(resp=resp)
                 download_url_kgcloudv2 = safeextractfromdict(download_result, ['url'], '') or safeextractfromdict(download_result, ['backup_url'], '') or safeextractfromdict(download_result, ['backupUrl'], '') or safeextractfromdict(download_result, ['mp3Url'], '') or safeextractfromdict(download_result, ['backupMp3Url'], '')
                 download_url_kgcloudv2 = list(download_url_kgcloudv2)[0] if download_url_kgcloudv2 and isinstance(download_url_kgcloudv2, (list, tuple)) else download_url_kgcloudv2
                 if not (download_url := download_url if download_url and str(download_url).startswith('http') else download_url_kgcloudv2) or not str(download_url).startswith('http'): break

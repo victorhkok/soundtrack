@@ -154,4 +154,10 @@ class KugouMusicClientUtils:
             "album_id": int(album_id), "area_code": 1, "hash": hash_value.lower(), "ssa_flag": "is_fromtrack", "version": 11436, "page_id": 151369488 if not IS_LITE else 967177915, "quality": quality, "album_audio_id": int(album_audio_id), "behavior": "play", "pid": 2 if not IS_LITE else 411, 
             "cmd": 26, "pidversion": 3001, "IsFreePart": 1 if free_part else 0, "ppage_id": "463467626,350369493,788954147" if not IS_LITE else "356753938,823673182,967485191", "cdnBackup": 1, "kcard": 0, "module": "",
         }
-        return KugouMusicClientUtils.sendrequest(session, "GET", "/v5/url", params=params, headers={"x-router": "trackercdn.kugou.com"}, encrypt_type="android", encrypt_key=True, cookies=cookies, cookies_override={'dfid': KugouMusicClientUtils.randomstring(24)}, request_overrides=request_overrides)
+        request_overrides = dict(request_overrides or {})
+        request_overrides.setdefault('timeout', (3, 8))
+        cookies = dict(cookies or {})
+        # Keep a registered dfid when the caller provides one; randomising
+        # it per request can re-trigger errcode 20028 risk verification.
+        override = {} if cookies.get('dfid') else {'dfid': KugouMusicClientUtils.randomstring(24)}
+        return KugouMusicClientUtils.sendrequest(session, "GET", "/v5/url", params=params, headers={"x-router": "trackercdn.kugou.com"}, encrypt_type="android", encrypt_key=True, cookies=cookies, cookies_override=override, request_overrides=request_overrides)

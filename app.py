@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "5.1"
+VERSION = "5.2"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -207,12 +207,62 @@ def _kugou_cookies():
     '''Your Kugou cookies as a dict, or {} when not configured.'''
     full = _parse_cookie_string(os.environ.get('KUGOU_COOKIES') or '')
     if full.get('token') and full.get('userid'):
-        return {'token': full['token'], 'userid': full['userid']}
+        cookies = {'token': full['token'], 'userid': full['userid']}
+        for src, dst in (('dfid', 'dfid'), ('KUGOU_API_MID', 'KUGOU_API_MID'), ('mid', 'KUGOU_API_MID')):
+            if full.get(src):
+                cookies[dst] = full[src]
+        return cookies
     token = (os.environ.get('KUGOU_TOKEN') or '').strip()
     userid = (os.environ.get('KUGOU_USERID') or '').strip()
     if token and userid:
-        return {'token': token, 'userid': userid}
+        cookies = {'token': token, 'userid': userid}
+        dfid = (os.environ.get('KUGOU_DFID') or '').strip()
+        mid = (os.environ.get('KUGOU_MID') or '').strip()
+        if dfid:
+            cookies['dfid'] = dfid
+        if mid:
+            cookies['KUGOU_API_MID'] = mid
+        return cookies
     return {}
+
+
+_KUGOU_SESSION_CACHE = None
+
+
+def _kugou_session_cookies():
+    '''Token cookies plus a registered lite device identity (cached).
+
+    Verified 2026-12-13 on ir4c: a fresh register_dev dfid/mid turns
+    /v5/url from errcode 20028 (risk verification) into a normal
+    status=2 entitlement answer. The old code randomised dfid on every
+    request and sent mid='-', which could re-trigger verification.
+    Registration failure is non-fatal: fall back to token-only cookies.
+    '''
+    global _KUGOU_SESSION_CACHE
+    cookies = _kugou_cookies()
+    if not cookies:
+        return {}
+    cache_key = (cookies.get('token'), cookies.get('userid'),
+                  cookies.get('dfid'), cookies.get('KUGOU_API_MID'))
+    if _KUGOU_SESSION_CACHE and _KUGOU_SESSION_CACHE[0] == cache_key:
+        return dict(_KUGOU_SESSION_CACHE[1])
+    session_cookies = dict(cookies)
+    try:
+        from musicdl.modules.utils.kugouutils import KugouMusicClientUtils
+        if not session_cookies.get('KUGOU_API_GUID') or not session_cookies.get('KUGOU_API_MID'):
+            device = KugouMusicClientUtils.initdevice({})
+            for key in ('KUGOU_API_GUID', 'KUGOU_API_MAC', 'KUGOU_API_DEV'):
+                session_cookies.setdefault(key, device[key])
+            session_cookies.setdefault('KUGOU_API_MID', device['KUGOU_API_MID'])
+        if not session_cookies.get('dfid'):
+            import requests as _requests
+            KugouMusicClientUtils.registerdevice(
+                _requests.Session(), session_cookies,
+                request_overrides={'timeout': (3, 10)})
+    except Exception:
+        pass
+    _KUGOU_SESSION_CACHE = (cache_key, dict(session_cookies))
+    return dict(session_cookies)
 
 
 def _kugou_cookie_fingerprint():
@@ -250,13 +300,17 @@ def _kugou_account_status():
         client = MANAGER.client('KugouMusicClient')
         result = KugouMusicClientUtils.getsongurl(
             client.session, hash_value=_KUGOU_PROBE_HASH, quality='flac',
-            cookies=dict(cookies))
+            cookies=_kugou_session_cookies(),
+            request_overrides={'timeout': (3, 8)})
     except Exception as err:
         return dict(base, message=f'酷狗官方接口请求失败：{type(err).__name__}')
     if not isinstance(result, dict):
         return dict(base, message='酷狗官方接口返回异常，请稍后重试')
-    if result.get('errcode') == 20028:
-        return dict(base, message='Token 已失效（官方返回 20028，需要验证），请重新登录拿新的 token')
+    error_code = result.get('error_code') or result.get('errcode')
+    if error_code in (20017, 20018):
+        return dict(base, message=f'Token 已失效（官方返回 {error_code}，登录失效），请重新登录拿新的 token')
+    if error_code == 20028:
+        return dict(base, message='Token 未通过验证（官方返回 20028，需要验证），请重新登录拿新的 token')
     url = result.get('url') or result.get('backupUrl') or ''
     if isinstance(url, (list, tuple)):
         url = url[0] if url else ''
@@ -503,7 +557,7 @@ class ClientManager:
         # instead of failing with errcode 20028. No token -> behaviour
         # unchanged (default lite identity + third-party resolvers).
         if source == 'KugouMusicClient':
-            _kg = _kugou_cookies()
+            _kg = _kugou_session_cookies()
             if _kg:
                 cfg[source].update({
                     'default_search_cookies': dict(_kg),
