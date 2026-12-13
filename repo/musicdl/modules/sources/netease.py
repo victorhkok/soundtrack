@@ -671,7 +671,15 @@ class NeteaseMusicClient(BaseMusicClient):
                 with suppress(Exception): resp = None; (resp := self.post('https://interface3.music.163.com/eapi/song/enhance/player/url/v1', data={"params": params}, cookies=cookies, **request_overrides)).raise_for_status()
                 if not (download_url := safeextractfromdict((download_result := resp2json(resp)), ['data', 0, 'url'], '')) or not str(download_url).startswith('http'): continue
                 with suppress(Exception): duration_in_secs = 0; duration_in_secs = float(search_result.get('dt', 0) or 0) / 1000
-                download_url_status: dict = self.audio_link_tester.test(url=download_url, request_overrides=request_overrides, renew_session=True)
+                # v6.5 fast search parse: trust the official EAPI URL and
+                # skip the extra link-tester round-trip per candidate.
+                if getattr(self, '_soundtrack_fast_parse', False):
+                    _d0 = safeextractfromdict(download_result, ['data', 0], {}) or {}
+                    _size = int(_d0.get('size') or 0)
+                    _ext = str(_d0.get('type') or 'mp3').lower().lstrip('.')
+                    download_url_status = {'ext': _ext, 'file_size_bytes': _size, 'file_size': f'{_size/1048576:.2f} MB' if _size else '', 'download_url': download_url}
+                else:
+                    download_url_status: dict = self.audio_link_tester.test(url=download_url, request_overrides=request_overrides, renew_session=True)
                 song_info = SongInfo(
                     raw_data={'search': search_result, 'download': download_result, 'lyric': {}, 'quality': music_quality}, source=self.source, song_name=legalizestring(search_result.get('name')), singers=legalizestring(', '.join([singer.get('name') for singer in (safeextractfromdict(search_result, ['ar'], []) or []) if isinstance(singer, dict) and singer.get('name')])), album=legalizestring(safeextractfromdict(search_result, ['al', 'name'], None)), 
                     ext=download_url_status['ext'], file_size_bytes=download_url_status['file_size_bytes'], file_size=download_url_status['file_size'], identifier=song_id, duration_s=duration_in_secs, duration=SongInfoUtils.seconds2hms(duration_in_secs), lyric=None, cover_url=safeextractfromdict(search_result, ['al', 'picUrl'], None), download_url=download_url_status['download_url'], download_url_status=download_url_status, 
@@ -679,7 +687,10 @@ class NeteaseMusicClient(BaseMusicClient):
                 if song_info_flac.with_valid_download_url and song_info_flac.largerthan(song_info): song_info = song_info_flac
                 if song_info.with_valid_download_url and song_info.ext in AudioLinkTester.VALID_AUDIO_EXTS: break
         if not (song_info := song_info if song_info.with_valid_download_url else song_info_flac).with_valid_download_url or song_info.ext not in AudioLinkTester.VALID_AUDIO_EXTS: return song_info
-        # supplement lyric results
+        # supplement lyric results (v6.5: skipped in fast search parse;
+        # the app fetches lyrics lazily on play)
+        if getattr(self, '_soundtrack_fast_parse', False):
+            return song_info
         data, resp = {'id': song_id, 'cp': 'false', 'tv': '0', 'lv': '0', 'rv': '0', 'kv': '0', 'yv': '0', 'ytv': '0', 'yrv': '0'}, None
         with suppress(Exception): (resp := self.post('https://interface3.music.163.com/api/song/lyric', data=data, **request_overrides)).raise_for_status()
         lyric = cleanlrc(safeextractfromdict((lyric_result := resp2json(resp)), ['lrc', 'lyric'], '') or '')

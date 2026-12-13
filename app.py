@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "6.4"
+VERSION = "6.5"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -574,7 +574,10 @@ class ClientManager:
                     'default_download_cookies': dict(_kg),
                 })
         mc = musicdl.MusicClient(music_sources=[source], init_music_clients_cfg=cfg)
-        return mc.music_clients[source]
+        client = mc.music_clients[source]
+        if source == 'NeteaseMusicClient':
+            client._soundtrack_fast_parse = True
+        return client
 
     def client(self, source):
         with self._lock:
@@ -670,7 +673,37 @@ def _track_payload(song_info, token):
 # ---------------------------------------------------------------------------
 # streaming search: drive musicdl per result, emit each track as it resolves
 # ---------------------------------------------------------------------------
+_SEARCH_CACHE = {}
+_SEARCH_CACHE_LOCK = threading.Lock()
+_SEARCH_CACHE_TTL = 600
+
+
 def search_stream(keyword, sources, fallback_sources=None):
+    '''v6.5: 10-minute result cache. Repeat searches replay instantly;
+    tokens stay valid in the registry.'''
+    key = _norm(keyword)
+    now = time.time()
+    with _SEARCH_CACHE_LOCK:
+        hit = _SEARCH_CACHE.get(key)
+    if hit and now - hit[0] < _SEARCH_CACHE_TTL and not fallback_sources:
+        _timing_log(f'search cache-hit keyword={keyword!r} results={hit[2]}')
+        yield from hit[1]
+        return
+    msgs = []
+    total = 0
+    for msg in _search_stream_uncached(keyword, sources, fallback_sources):
+        msgs.append(msg)
+        if msg.startswith('event: result'):
+            total += 1
+        yield msg
+    if total > 0 and not fallback_sources:
+        with _SEARCH_CACHE_LOCK:
+            if len(_SEARCH_CACHE) > 200:
+                _SEARCH_CACHE.clear()
+            _SEARCH_CACHE[key] = (time.time(), msgs, total)
+
+
+def _search_stream_uncached(keyword, sources, fallback_sources=None):
     '''Generator yielding SSE messages. Local library hits go first, then
     every source runs concurrently; each resolved track is pushed the
     moment musicdl appends it to its result list.'''
@@ -2738,13 +2771,17 @@ _COVER_CACHE_LOCK = threading.Lock()
 
 @app.route('/api/cover/<token>')
 def api_cover(token):
-    '''Proxy cover art (some hosts block hotlinking / need referer).'''
+    '''v6.5: redirect straight to the upstream cover (200px thumbnail
+    for NetEase) instead of proxying through the tunnel.'''
     entry = REGISTRY.get(token)
     if not entry:
         return '', 404
     url = getattr(entry['song_info'], 'cover_url', None)
     if not isinstance(url, str) or not url.startswith('http'):
         return '', 404
+    if 'music.126.net' in url and 'param=' not in url:
+        url += ('&' if '?' in url else '?') + 'param=200y200'
+    return redirect(url, code=302)
     with _COVER_CACHE_LOCK:
         cached = _COVER_CACHE.get(url)
     if cached:
@@ -2777,7 +2814,23 @@ def api_lyric(token):
     entry = REGISTRY.get(token)
     if not entry:
         return jsonify({'lyric': ''})
-    return jsonify({'lyric': getattr(entry['song_info'], 'lyric', '') or ''})
+    lyric = getattr(entry['song_info'], 'lyric', '') or ''
+    if not lyric and entry.get('source') == 'NeteaseMusicClient':
+        # v6.5: fast search parse skips lyrics; fetch on first play.
+        try:
+            song_id = getattr(entry['song_info'], 'identifier', None)
+            if song_id:
+                resp = requests.post(
+                    'https://interface3.music.163.com/api/song/lyric',
+                    data={'id': song_id, 'cp': 'false', 'tv': '0', 'lv': '0',
+                          'rv': '0', 'kv': '0', 'yv': '0', 'ytv': '0', 'yrv': '0'},
+                    headers={'User-Agent': 'Mozilla/5.0', 'Referer': 'https://music.163.com/'},
+                    timeout=(3, 6))
+                lyric = ((resp.json() or {}).get('lrc') or {}).get('lyric') or ''
+                entry['song_info'].lyric = lyric
+        except Exception:
+            lyric = ''
+    return jsonify({'lyric': lyric})
 
 
 @app.route('/api/download', methods=['POST'])
