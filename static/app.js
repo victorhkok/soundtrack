@@ -1266,8 +1266,19 @@ document.querySelectorAll('.seek-btn').forEach((b) => {
 
 /* v7.9: buffered progress (gray) under played progress (red) */
 function syncBuffered() {
-  if (!audio.duration || !audio.buffered.length) return;
-  const end = audio.buffered.end(audio.buffered.length - 1);
+  const a0 = document.getElementById('seekBuffered');
+  const b0 = document.getElementById('lyrSeekBuffered');
+  if (!audio.duration || !audio.buffered.length) {
+    if (a0) a0.style.width = '0%';
+    if (b0) b0.style.width = '0%';
+    return;
+  }
+  let end = 0;
+  for (let i = 0; i < audio.buffered.length; i++) {
+    if (audio.buffered.start(i) <= audio.currentTime + 0.5) {
+      end = Math.max(end, audio.buffered.end(i));
+    }
+  }
   const p = Math.min(100, end / audio.duration * 100) + '%';
   const a = document.getElementById('seekBuffered');
   const b = document.getElementById('lyrSeekBuffered');
@@ -1275,6 +1286,8 @@ function syncBuffered() {
   if (b) b.style.width = p;
 }
 audio.addEventListener('progress', syncBuffered);
+audio.addEventListener('loadstart', syncBuffered);
+audio.addEventListener('emptied', syncBuffered);
 audio.addEventListener('timeupdate', syncBuffered);
 audio.addEventListener('loadedmetadata', syncBuffered);
 
