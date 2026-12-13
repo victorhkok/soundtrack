@@ -356,8 +356,8 @@ function syncPlayIcon(playing) {
   ip.style.display = playing ? 'none' : 'block';
   iq.style.display = playing ? 'block' : 'none';
   const lp = document.querySelector('.lyr-ic-play'), lq = document.querySelector('.lyr-ic-pause');
-  if (lp) lp.style.display = playing ? 'none' : 'block';
-  if (lq) lq.style.display = playing ? 'block' : 'none';
+  if (lp) { lp.removeAttribute('hidden'); lp.style.display = playing ? 'none' : 'block'; }
+  if (lq) { lq.removeAttribute('hidden'); lq.style.display = playing ? 'block' : 'none'; }
 }
 
 /* time + seek */
