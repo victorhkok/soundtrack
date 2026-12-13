@@ -312,7 +312,7 @@ if ('mediaSession' in navigator) {
 }
 $('#prevBtn').onclick = () => step(-1);
 $('#nextBtn').onclick = () => step(1);
-audio.addEventListener('ended', () => step(1));
+audio.addEventListener('ended', () => { syncPlayIcon(false); }); // v8.0: never auto-switch
 audio.addEventListener('play', () => { syncPlayIcon(true); document.body.classList.add('is-playing'); });
 audio.addEventListener('pause', () => { syncPlayIcon(false); document.body.classList.remove('is-playing'); });
 // a token's upstream link can die mid-play (signed/short-lived URLs,
@@ -347,7 +347,7 @@ audio.addEventListener('error', async () => {
   }
   toast(code === 4 ? '音频加载失败：上游链接失效或被拦截，换个音源再试'
                    : '音频加载失败，请重试');
-  step(1);
+  syncPlayIcon(false); // v8.0: stay on this song, user decides
 });
 
 function syncPlayIcon(playing) {
@@ -876,7 +876,7 @@ function openExistingPlaylist(data) {
       pl.order[e.index] = t.token;
       fillRow(li, t);
       const firstUnresolved = $('#results').querySelector('.row.pending, .row.miss');
-      if (firstUnresolved && firstUnresolved !== li) $('#results').insertBefore(li, firstUnresolved);
+      /* v8.0: keep playlist order, matched rows stay in place */
     } else {
       li.classList.add('miss');
       li.querySelector('.r-src').innerHTML = '<span class="tag miss">未找到</span>';
@@ -957,7 +957,7 @@ function connectMatchStream(attempt) {
         // matched first: lift the row above pending / missed ones, so the
         // playable songs are always at the top while the rest still match
         const firstUnresolved = $('#results').querySelector('.row.pending, .row.miss');
-        if (firstUnresolved && firstUnresolved !== li) $('#results').insertBefore(li, firstUnresolved);
+        /* v8.0: keep playlist order, matched rows stay in place */
       } else {
         li.classList.add('miss');
         li.querySelector('.r-src').innerHTML = '<span class="tag miss">未找到</span>';
