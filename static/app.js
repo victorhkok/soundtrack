@@ -1322,7 +1322,8 @@ document.querySelectorAll('.mainnav button').forEach((b) => {
     if (nav === 'discover') { openDiscover(); }
     if (nav === 'mine') { openMyMusic(); }
     if (nav === 'downloads') { loadDlHistory(); document.getElementById('dlDrawer').classList.add('open'); }
-    if (nav === 'hot') {
+    if (nav === 'hot') { openToplist(); return; }
+    if (false) {
       const data = await fetch('/api/hot?chart=hot').then(r => r.json()).catch(() => null);
       if (!data || !data.entries) return;
       exitPlaylist();
