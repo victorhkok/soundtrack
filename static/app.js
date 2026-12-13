@@ -1314,3 +1314,43 @@ document.getElementById('searchPages').onclick = (e) => {
   const b = e.target.closest('button[data-page]');
   if (b) { searchPage = Number(b.dataset.page); applySearchPage(); }
 };
+
+
+/* v8.4: NetEase-style nav */
+document.querySelectorAll('.mainnav button').forEach((b) => {
+  b.onclick = async () => {
+    document.querySelectorAll('.mainnav button').forEach(x => x.classList.toggle('on', x === b));
+    const nav = b.dataset.nav;
+    if (nav === 'discover') { document.getElementById('searchInput').focus(); }
+    if (nav === 'mine') { document.getElementById('libBtn').click(); }
+    if (nav === 'playlists') { document.getElementById('importBtn').click(); }
+    if (nav === 'downloads') { loadDlHistory(); document.getElementById('dlDrawer').classList.add('open'); }
+    if (nav === 'hot') {
+      const data = await fetch('/api/hot?chart=hot').then(r => r.json()).catch(() => null);
+      if (!data || !data.entries) return;
+      exitPlaylist();
+      tracks.clear(); queue = [];
+      const ul = document.getElementById('results');
+      ul.innerHTML = '';
+      document.getElementById('placeholder').hidden = true;
+      document.getElementById('resultsHead').hidden = false;
+      const head = document.getElementById('searchHead');
+      head.hidden = false;
+      document.getElementById('searchCount').textContent = `${data.name} · 共 ${data.entries.length} 首（网易云同步）`;
+      data.entries.forEach((e, i) => {
+        const li = document.createElement('li');
+        li.className = 'row hot-row';
+        li.innerHTML = `<div class="r-cover"><span class="ph">${i + 1}</span></div>
+          <div class="r-title"><div class="name">${esc(e.title)}</div><div class="artist">${esc(e.artist)}</div></div>
+          <div class="r-album"></div><div class="r-dur">${e.duration_ms ? fmt(e.duration_ms / 1000) : ''}</div>
+          <div class="r-size"></div><div class="r-src"><span class="tag src">网易云榜单</span></div><div class="r-act"></div>`;
+        li.onclick = () => {
+          document.getElementById('searchInput').value = `${e.title} ${e.artist}`;
+          document.getElementById('searchForm').requestSubmit();
+        };
+        ul.appendChild(li);
+      });
+      searchPage = 0; applySearchPage();
+    }
+  };
+});

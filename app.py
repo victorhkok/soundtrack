@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "8.3"
+VERSION = "8.4"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -2363,6 +2363,16 @@ def _current_user():
     '''Basic Auth username (or the st_auth cookie user); 'local' when the
     server runs without AUTH_USERS (loopback / single-user use).'''
     return getattr(request, '_auth_user', None) or 'local'
+
+
+HOT_CHARTS = {'hot': 3778678, 'new': 3779629, 'rising': 19723756}
+
+@app.route('/api/hot')
+def api_hot():
+    chart = request.args.get('chart', 'hot')
+    pid = HOT_CHARTS.get(chart, HOT_CHARTS['hot'])
+    name, entries = _netease_from_id(pid)
+    return jsonify({'name': name, 'entries': entries[:50]})
 
 
 @app.route('/api/playlists')

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>声轨 · Soundtrack</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ccircle cx=%2750%27 cy=%2750%27 r=%2742%27 fill=%27%23ec4141%27/%3E%3Ccircle cx=%2750%27 cy=%2750%27 r=%2714%27 fill=%27%23121212%27/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=8.3">
+<link rel="stylesheet" href="/static/style.css?v=8.4">
 </head>
 <body>
 <div class="grain"></div>
@@ -20,6 +20,14 @@
       <p>你的私人音乐库</p>
     </div>
   </div>
+
+  <nav class="mainnav">
+    <button type="button" data-nav="discover" class="on">发现音乐</button>
+    <button type="button" data-nav="mine">我的音乐</button>
+    <button type="button" data-nav="playlists">我的歌单</button>
+    <button type="button" data-nav="hot">热门榜单</button>
+    <button type="button" data-nav="downloads">下载管理</button>
+  </nav>
 
     <button type="button" class="import-btn" id="libBtn" title="本地离线库：匹配成功 / 播放过的歌都在这里">
       本地库
@@ -222,6 +230,6 @@
 
 <audio id="audio" preload="none"></audio>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=8.3"></script>
+<script src="/static/app.js?v=8.4"></script>
 </body>
 </html>
