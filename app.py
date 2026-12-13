@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "5.9"
+VERSION = "6.0"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -778,11 +778,15 @@ def search_stream(keyword, sources, fallback_sources=None):
         for source in wave:
             emit('source_start', {'source': source,
                                   'label': SUPPORTED_SOURCES[source]['label']})
-            threading.Thread(target=run_source, args=(source, timeout),
+            # v6.0: Kugou/Migu rarely add results for VIP-heavy keywords and
+            # kept the spinner alive ~5.7s; cap them, NetEase keeps budget.
+            budget = min(timeout, 6) if source in ('KugouMusicClient', 'MiguMusicClient') else timeout
+            threading.Thread(target=run_source, args=(source, budget),
                              daemon=True).start()
 
     start_wave(valid, PER_SOURCE_TIMEOUT)
     primary_done = 0
+    done_sources = set()
     fallback_started = False
     total = 0
     while True:
@@ -798,6 +802,7 @@ def search_stream(keyword, sources, fallback_sources=None):
                 done_source = None
             if done_source in valid:
                 primary_done += 1
+                done_sources.add(done_source)
         yield msg
         # Wave 2 only when wave 1 finished thin; otherwise the search ends
         # with the primary sources instead of waiting on 46 extra sites.
@@ -809,6 +814,10 @@ def search_stream(keyword, sources, fallback_sources=None):
                 start_wave(fallback, SEARCH_FALLBACK_TIMEOUT)
             elif active['n'] == 0:
                 out.put(None)
+        if total >= 4 and 'NeteaseMusicClient' in done_sources:
+            # v6.0: enough playable results; do not wait for Kugou's tail.
+            stop['flag'] = True
+            break
         if total >= SEARCH_TOTAL_CAP:
             # v4.8: enough results — stop the network race early instead of
             # waiting up to 60s for the slowest source; its threads are
@@ -2710,6 +2719,10 @@ def api_stream_refresh(token):
                     'track': _track_payload(new_song, new_token)})
 
 
+_COVER_CACHE = {}
+_COVER_CACHE_LOCK = threading.Lock()
+
+
 @app.route('/api/cover/<token>')
 def api_cover(token):
     '''Proxy cover art (some hosts block hotlinking / need referer).'''
@@ -2719,11 +2732,27 @@ def api_cover(token):
     url = getattr(entry['song_info'], 'cover_url', None)
     if not isinstance(url, str) or not url.startswith('http'):
         return '', 404
+    with _COVER_CACHE_LOCK:
+        cached = _COVER_CACHE.get(url)
+    if cached:
+        content, content_type = cached
+        return Response(content, status=200,
+                        headers={'Content-Type': content_type,
+                                 'Cache-Control': 'public, max-age=86400',
+                                 'Access-Control-Allow-Origin': '*'})
     try:
+        # v6.0: covers took 1.5-7.3s and competed with audio; short timeout,
+        # cache successes, fail fast to the placeholder.
         up = _upstream_get(url, headers={'User-Agent': entry['headers'].get('User-Agent', 'Mozilla/5.0')},
-                           timeout=(10, 20))
+                           timeout=(3, 6))
+        content_type = up.headers.get('Content-Type', 'image/jpeg')
+        if up.status_code == 200 and up.content:
+            with _COVER_CACHE_LOCK:
+                if len(_COVER_CACHE) > 500:
+                    _COVER_CACHE.clear()
+                _COVER_CACHE[url] = (up.content, content_type)
         return Response(up.content, status=up.status_code,
-                        headers={'Content-Type': up.headers.get('Content-Type', 'image/jpeg'),
+                        headers={'Content-Type': content_type,
                                  'Cache-Control': 'public, max-age=86400',
                                  'Access-Control-Allow-Origin': '*'})
     except Exception:
