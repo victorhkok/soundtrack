@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "6.3"
+VERSION = "6.4"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -1871,7 +1871,10 @@ def index():
 
 @app.route('/static/<path:fname>')
 def static_files(fname):
-    return send_from_directory(STATIC_DIR, fname)
+    resp = send_from_directory(STATIC_DIR, fname)
+    # v6.4: tunnel TTFB is ~1s per request; let the browser cache assets.
+    resp.headers['Cache-Control'] = 'public, max-age=604800, immutable'
+    return resp
 
 
 @app.route('/api/sources')
