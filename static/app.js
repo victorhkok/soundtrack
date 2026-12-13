@@ -353,6 +353,9 @@ audio.addEventListener('error', async () => {
 });
 
 function syncPlayIcon(playing) {
+  document.querySelectorAll('.row .a-play').forEach(b => { b.innerHTML = ICON_PLAY; b.title = '播放'; });
+  const cur = document.querySelector('.row.playing .a-play');
+  if (cur && playing) { cur.innerHTML = ICON_PAUSE; cur.title = '暂停'; }
   const ip = $('.ic-play'), iq = $('.ic-pause');
   ip.removeAttribute('hidden'); iq.removeAttribute('hidden');
   ip.style.display = playing ? 'none' : 'block';
