@@ -670,3 +670,15 @@ body.is-playing .srcbar{max-height:0;opacity:0;overflow:hidden}
 .usermenu-head span{color:#999;font-size:12px}
 .usermenu button{display:block;width:100%;text-align:left;background:none;border:none;color:#ddd;padding:11px 16px;cursor:pointer;font-size:14px}
 .usermenu button:hover{background:rgba(255,255,255,.07);color:#fff}
+
+/* v9.3 discover */
+.disc-title{color:#eee;margin:22px 4px 14px;font-size:18px;border-left:3px solid #ec4141;padding-left:10px}
+.disc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px}
+.disc-card{cursor:pointer}
+.disc-card img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px}
+.disc-name{color:#ddd;font-size:13px;margin-top:6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.disc-meta{color:#888;font-size:12px}
+.disc-songs{list-style:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}
+.disc-songs li{display:flex;gap:10px;align-items:center;padding:8px;border-radius:8px;cursor:pointer;color:#ddd}
+.disc-songs li:hover{background:rgba(255,255,255,.05)}
+.disc-songs img{width:44px;height:44px;border-radius:6px;object-fit:cover}

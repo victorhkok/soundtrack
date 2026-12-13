@@ -1319,7 +1319,7 @@ document.querySelectorAll('.mainnav button').forEach((b) => {
   b.onclick = async () => {
     document.querySelectorAll('.mainnav button').forEach(x => x.classList.toggle('on', x === b));
     const nav = b.dataset.nav;
-    if (nav === 'discover') { document.getElementById('searchInput').focus(); }
+    if (nav === 'discover') { openDiscover(); }
     if (nav === 'mine') { openMyMusic(); }
     if (nav === 'downloads') { loadDlHistory(); document.getElementById('dlDrawer').classList.add('open'); }
     if (nav === 'hot') {
@@ -1475,3 +1475,46 @@ document.querySelectorAll('[data-menu]').forEach(b => b.onclick = async () => {
     }
   }
 });
+
+
+/* v9.3: Discover - synced from NetEase */
+async function openDiscover() {
+  exitPlaylist();
+  const box = document.getElementById('discover');
+  document.getElementById('results').innerHTML = '';
+  document.getElementById('searchHead').hidden = true;
+  document.getElementById('placeholder').hidden = true;
+  box.hidden = false;
+  box.innerHTML = '<p class="modal-hint">同步网易云发现页…</p>';
+  const d = await fetch('/api/discover').then(r => r.json()).catch(() => null);
+  if (!d || (!d.playlists.length && !d.songs.length)) {
+    box.innerHTML = '<p class="modal-hint">同步失败，稍后再试</p>'; return;
+  }
+  let html = '<h3 class="disc-title">热门推荐</h3><div class="disc-grid">';
+  d.playlists.forEach(pl => {
+    html += `<div class="disc-card" data-plid="${pl.id}">
+      <img src="${pl.cover}?param=200y200" alt="" loading="lazy">
+      <div class="disc-name">${esc(pl.name)}</div>
+      <div class="disc-meta">${pl.count || ''} 首</div></div>`;
+  });
+  html += '</div><h3 class="disc-title">新歌速递</h3><ul class="disc-songs">';
+  d.songs.forEach(t => {
+    html += `<li data-q="${esc(t.title + ' ' + t.artist)}">
+      <img src="${t.cover}?param=80y80" alt="" loading="lazy">
+      <div><div>${esc(t.title)}</div><div class="disc-meta">${esc(t.artist)}</div></div></li>`;
+  });
+  box.innerHTML = html + '</ul>';
+  box.querySelectorAll('.disc-card').forEach(c => c.onclick = async () => {
+    box.hidden = true;
+    const data = await fetch('/api/playlists/import', { method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ input: `https://music.163.com/playlist?id=${c.dataset.plid}` })
+    }).then(r => r.json()).catch(() => null);
+    if (data && data.job_id) startPlaylist(data);
+  });
+  box.querySelectorAll('.disc-songs li').forEach(li => li.onclick = () => {
+    box.hidden = true;
+    document.getElementById('searchInput').value = li.dataset.q;
+    document.getElementById('searchForm').requestSubmit();
+  });
+}

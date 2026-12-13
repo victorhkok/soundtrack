@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "9.2"
+VERSION = "9.3"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -2550,6 +2550,40 @@ def _current_user():
 
 
 HOT_CHARTS = {'hot': 3778678, 'new': 3779629, 'rising': 19723756}
+
+_DISCOVER_CACHE = {'ts': 0, 'data': None}
+
+@app.route('/api/discover')
+def api_discover():
+    '''Sync NetEase discover: hot playlists + new songs, cached 30 min.'''
+    if _DISCOVER_CACHE['data'] and time.time() - _DISCOVER_CACHE['ts'] < 1800:
+        return jsonify(_DISCOVER_CACHE['data'])
+    headers = {'User-Agent': BROWSER_UA, 'Referer': 'https://music.163.com/'}
+    cookies = _netease_cookies()
+    playlists, songs = [], []
+    try:
+        r = _http_get('https://music.163.com/api/playlist/list?cat=%E5%85%A8%E9%83%A8&order=hot&limit=18&offset=0',
+                      headers=headers, cookies=cookies, timeout=15).json()
+        for pl in r.get('playlists') or []:
+            playlists.append({'id': pl.get('id'), 'name': pl.get('name'),
+                              'cover': pl.get('coverImgUrl'), 'count': pl.get('trackCount'),
+                              'plays': pl.get('playCount')})
+    except Exception:
+        pass
+    try:
+        r = _http_get('https://music.163.com/api/discovery/new/songs?areaId=0&limit=20',
+                      headers=headers, cookies=cookies, timeout=15).json()
+        for t in r.get('data') or []:
+            songs.append({'title': t.get('name'),
+                          'artist': '/'.join(a.get('name','') for a in (t.get('artists') or [])),
+                          'cover': (t.get('album') or {}).get('picUrl')})
+    except Exception:
+        pass
+    data = {'playlists': playlists, 'songs': songs}
+    if playlists or songs:
+        _DISCOVER_CACHE.update(ts=time.time(), data=data)
+    return jsonify(data)
+
 
 @app.route('/api/hot')
 def api_hot():
