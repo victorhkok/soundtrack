@@ -1240,3 +1240,12 @@ async function loadHistory() {
     list.appendChild(li);
   });
 }
+
+
+/* v7.7: seek -15s / +15s buttons (player + lyrics) */
+document.querySelectorAll('.seek-btn').forEach((b) => {
+  b.addEventListener('click', () => {
+    if (!audio.duration) return;
+    audio.currentTime = Math.min(audio.duration, Math.max(0, audio.currentTime + Number(b.dataset.seek)));
+  });
+});
