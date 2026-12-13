@@ -1583,7 +1583,7 @@ async function openAdmin() {
     html += `<tr data-name="${esc(u.user + ' ' + u.nickname)}"><td><div class="admin-user">
       <div class="admin-avatar gray">${esc((u.nickname || u.user).slice(0,1).toUpperCase())}</div>
       <b>${esc(u.nickname)}</b></div></td><td class="admin-muted">@${esc(u.user)}</td>
-      <td><span class="role-badge">用户</span></td>
+      <td><span class="role-badge">内测成员</span></td>
       <td style="text-align:right;white-space:nowrap">
         <button type="button" class="admin-btn" data-reset="${esc(u.user)}">重置密码</button>
         <button type="button" class="admin-btn danger" data-del="${esc(u.user)}">删除</button>

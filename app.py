@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "1.0.0.1"
+VERSION = "1.0.0.2"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -1825,6 +1825,10 @@ def _check_registered(username, password):
     _, h = _hash_pw(password, rec['salt'])
     return secrets.compare_digest(h, rec['hash'])
 
+def _is_admin(user):
+    admins = [a.strip() for a in (os.environ.get('ADMIN_USERS') or 'test01').split(',') if a.strip()]
+    return user in admins
+
 def _auth_secret():
     return hashlib.sha256((os.environ.get('AUTH_USERS') or '').encode()).digest()
 
@@ -2027,7 +2031,7 @@ def api_me():
     user = _current_user()
     rec = _registered_users().get(user, {})
     return jsonify({'user': user, 'nickname': rec.get('nickname') or user,
-                    'admin': user in _auth_users()})
+                    'admin': _is_admin(user)})
 
 @app.route('/api/profile', methods=['POST'])
 def api_profile():
@@ -2044,16 +2048,17 @@ def api_profile():
 
 @app.route('/api/admin/users')
 def api_admin_users():
-    if _current_user() not in _auth_users():
+    if not _is_admin(_current_user()):
         return jsonify({'error': '无权限'}), 403
     users = _registered_users()
+    beta = [{'user': u, 'nickname': u} for u in _auth_users() if not _is_admin(u)]
     return jsonify({'users': [{'user': u, 'nickname': r.get('nickname') or u}
-                               for u, r in users.items()],
-                    'admins': list(_auth_users())})
+                               for u, r in users.items()] + beta,
+                    'admins': [a for a in _auth_users() if _is_admin(a)]})
 
 @app.route('/api/admin/users/<username>', methods=['DELETE'])
 def api_admin_delete(username):
-    if _current_user() not in _auth_users():
+    if not _is_admin(_current_user()):
         return jsonify({'error': '无权限'}), 403
     users = _registered_users()
     users.pop(username, None)
@@ -2063,7 +2068,7 @@ def api_admin_delete(username):
 
 @app.route('/api/admin/reset', methods=['POST'])
 def api_admin_reset():
-    if _current_user() not in _auth_users():
+    if not _is_admin(_current_user()):
         return jsonify({'error': '无权限'}), 403
     username = (request.get_json(silent=True) or {}).get('user', '')
     users = _registered_users()
