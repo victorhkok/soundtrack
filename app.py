@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "8.5"
+VERSION = "8.6"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -1757,6 +1757,32 @@ def _auth_users():
     return users
 
 
+USERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'users.json')
+
+def _registered_users():
+    try:
+        with open(USERS_FILE, encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def _save_registered(users):
+    os.makedirs(os.path.dirname(USERS_FILE), exist_ok=True)
+    with open(USERS_FILE, 'w', encoding='utf-8') as f:
+        json.dump(users, f, ensure_ascii=False)
+
+def _hash_pw(password, salt=None):
+    salt = salt or secrets.token_hex(16)
+    h = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
+    return salt, h
+
+def _check_registered(username, password):
+    rec = _registered_users().get(username)
+    if not rec:
+        return False
+    _, h = _hash_pw(password, rec['salt'])
+    return secrets.compare_digest(h, rec['hash'])
+
 def _auth_secret():
     return hashlib.sha256((os.environ.get('AUTH_USERS') or '').encode()).digest()
 
@@ -1773,7 +1799,7 @@ def _cookie_user(cookie):
         return None
     if not secrets.compare_digest(sig, _cookie_for(username).split('.', 1)[1]):
         return None
-    return username if username in _auth_users() else None
+    return username if username in _auth_users() or username in _registered_users() else None
 
 
 # ---------------------------------------------------------------------------
@@ -1791,7 +1817,7 @@ requests.packages.urllib3.disable_warnings()
 # Basic Auth itself is kept as a fallback (curl / old sessions), and the
 # form login issues the same st_auth cookie. Passwords still come only
 # from the AUTH_USERS environment variable; nothing is hardcoded here.
-_LOGIN_OPEN_PATHS = {'/login', '/api/login', '/api/logout', '/logout', '/api/version'}
+_LOGIN_OPEN_PATHS = {'/login', '/api/login', '/api/logout', '/logout', '/api/version', '/api/register', '/api/captcha', '/api/turnstile-sitekey'}
 
 
 def _is_logged_in():
@@ -1871,10 +1897,52 @@ def api_login():
     username = (data.get('username') or '').strip()
     password = data.get('password') or ''
     users = _auth_users()
-    if username in users and secrets.compare_digest(password, users[username]):
+    if (username in users and secrets.compare_digest(password, users[username])) or _check_registered(username, password):
         resp = jsonify({'ok': True, 'user': username})
         return _set_auth_cookie(resp, username)
     return jsonify({'error': '用户名或密码不对，请重新输入'}), 401
+
+
+_CAPTCHAS = {}
+
+@app.route('/api/captcha')
+def api_captcha():
+    a, b = secrets.randbelow(9) + 1, secrets.randbelow(9) + 1
+    token = secrets.token_hex(8)
+    _CAPTCHAS[token] = a + b
+    return jsonify({'token': token, 'question': f'{a} + {b} = ?'})
+
+@app.route('/api/turnstile-sitekey')
+def api_turnstile_sitekey():
+    return jsonify({'sitekey': os.environ.get('TURNSTILE_SITE_KEY', '')})
+
+@app.route('/api/register', methods=['POST'])
+def api_register():
+    data = request.get_json(silent=True) or {}
+    username = (data.get('username') or '').strip()
+    password = data.get('password') or '123456'
+    if not username or len(username) > 32 or '.' in username:
+        return jsonify({'error': '用户名不合法'}), 400
+    if _CAPTCHAS.pop(data.get('captcha_token'), None) != data.get('captcha_answer'):
+        return jsonify({'error': '验证码不对'}), 400
+    secret = os.environ.get('TURNSTILE_SECRET_KEY', '')
+    if secret:
+        try:
+            r = requests.post('https://challenges.cloudflare.com/turnstile/v0/siteverify',
+                              data={'secret': secret, 'response': data.get('turnstile_token', '')},
+                              timeout=10).json()
+            if not r.get('success'):
+                return jsonify({'error': '真人验证未通过'}), 400
+        except Exception:
+            return jsonify({'error': '真人验证未通过'}), 400
+    users = _registered_users()
+    if username in users or username in _auth_users():
+        return jsonify({'error': '用户名已存在'}), 409
+    salt, h = _hash_pw(password)
+    users[username] = {'salt': salt, 'hash': h}
+    _save_registered(users)
+    resp = jsonify({'ok': True, 'user': username})
+    return _set_auth_cookie(resp, username)
 
 
 @app.route('/api/logout', methods=['POST'])

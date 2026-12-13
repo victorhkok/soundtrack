@@ -80,7 +80,12 @@
       <div class="error" id="error" role="alert"></div>
       <button type="submit" id="loginBtn">登 录</button>
     </form>
-    <p class="hint">账号由管理员分配<br>登录后 30 天内不用重复登录</p>
+    <div id="regBox" hidden>
+      <label>验证码 <span id="captchaQ"></span></label>
+      <input id="captchaA" type="number" placeholder="输入计算结果">
+      <div id="turnstileBox" style="margin-top:14px"></div>
+    </div>
+    <p class="hint"><a href="#" id="toggleReg" style="color:#FF6B9D">没有账号？注册</a><br>注册密码留空默认为 123456</p>
   </main>
 <script>
 (function () {
@@ -94,17 +99,38 @@
   if (next.charAt(0) !== '/') next = '/';
   function showError(msg) { err.textContent = msg; err.classList.add('show'); }
   user.focus();
+  var mode = 'login', captchaToken = '', turnstileToken = '';
+  document.getElementById('toggleReg').onclick = async function (e) {
+    e.preventDefault();
+    mode = mode === 'login' ? 'register' : 'login';
+    document.getElementById('regBox').hidden = mode === 'login';
+    btn.textContent = mode === 'login' ? '登 录' : '注 册';
+    e.target.textContent = mode === 'login' ? '没有账号？注册' : '已有账号？登录';
+    pass.required = mode === 'login';
+    if (mode === 'register') {
+      var c = await fetch('/api/captcha').then(r => r.json());
+      captchaToken = c.token;
+      document.getElementById('captchaQ').textContent = c.question;
+      var sk = await fetch('/api/turnstile-sitekey').then(r => r.json()).catch(() => ({}));
+      if (sk.sitekey && !window.turnstile) {
+        var sc = document.createElement('script');
+        sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+        sc.onload = () => turnstile.render('#turnstileBox', { sitekey: sk.sitekey, callback: t => turnstileToken = t });
+        document.head.appendChild(sc);
+      }
+    }
+  };
   form.addEventListener('submit', async function (e) {
     e.preventDefault();
     err.classList.remove('show');
     btn.disabled = true;
     btn.textContent = '登录中…';
     try {
-      var res = await fetch('/api/login', {
+      var res = await fetch(mode === 'login' ? '/api/login' : '/api/register', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: user.value.trim(), password: pass.value })
+        body: JSON.stringify({ username: user.value.trim(), password: pass.value, captcha_token: captchaToken, captcha_answer: Number(document.getElementById('captchaA').value), turnstile_token: turnstileToken })
       });
       var data = await res.json().catch(function () { return {}; });
       if (res.ok) {
