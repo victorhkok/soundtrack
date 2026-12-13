@@ -351,8 +351,10 @@ audio.addEventListener('error', async () => {
 });
 
 function syncPlayIcon(playing) {
-  $('.ic-play').style.display = playing ? 'none' : 'block';
-  $('.ic-pause').style.display = playing ? 'block' : 'none';
+  const ip = $('.ic-play'), iq = $('.ic-pause');
+  ip.removeAttribute('hidden'); iq.removeAttribute('hidden');
+  ip.style.display = playing ? 'none' : 'block';
+  iq.style.display = playing ? 'block' : 'none';
   const lp = document.querySelector('.lyr-ic-play'), lq = document.querySelector('.lyr-ic-pause');
   if (lp) lp.style.display = playing ? 'none' : 'block';
   if (lq) lq.style.display = playing ? 'block' : 'none';
