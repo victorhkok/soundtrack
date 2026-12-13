@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "8.2"
+VERSION = "8.3"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -650,7 +650,9 @@ def _timing_log(message):
     print(f'[timing] {message}', flush=True)
 
 
-def _track_payload(song_info, token):
+SOURCE_LABELS = {'NeteaseMusicClient': '网易云', 'KugouMusicClient': '酷狗', 'MiguMusicClient': '咪咕'}
+
+def _track_payload(song_info, token, source=None):
     '''Serialize a SongInfo into the minimal JSON the frontend needs.'''
     def s(v):
         return '' if v is None else str(v)
@@ -667,6 +669,8 @@ def _track_payload(song_info, token):
         'has_lyric': bool(getattr(song_info, 'lyric', None)),
         'lossless': ext in {'flac', 'wav', 'ape', 'alac'},
         'preview_only': _is_preview(song_info),
+        'source_label': SOURCE_LABELS.get(source, ''),
+        'latency_ms': int((_SOURCE_HEALTH.get(source) or {}).get('ema', 0) * 1000) if source else 0,
     }
 
 
@@ -746,8 +750,7 @@ def _search_stream_uncached(keyword, sources, fallback_sources=None):
                 src = ('NeteaseMusicClient' if 'NeteaseMusicClient' in SUPPORTED_SOURCES
                        else next(iter(SUPPORTED_SOURCES), ''))
             token = REGISTRY.add(song, src)
-            payload = _track_payload(song, token)
-            payload['local'] = True
+            payload = _track_payload(song, token, src)
             emit('result', payload)
         except Exception:
             continue
@@ -899,7 +902,7 @@ def _drain(buckets, cursors, source, seen, lock, emit):
                         continue
                     seen.add(ident)
                 token = REGISTRY.add(song_info, source)
-                emit('result', _track_payload(song_info, token))
+                emit('result', _track_payload(song_info, token, source))
                 emitted += 1
             except Exception:
                 continue

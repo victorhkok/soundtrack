@@ -181,7 +181,7 @@ function rowInner(t) {
     <div class="r-album">${esc(t.album) || '—'}</div>
     <div class="r-dur">${esc(t.duration) || '—'}</div>
     <div class="r-size ${t.lossless ? 'lossless' : ''}">${esc(t.file_size) || '—'}</div>
-    <div class="r-src">${t.local ? '<span class="tag local" title="本地库已有，直接播放">本地</span>' : ''}${t.approx ? '<span class="tag approx" title="只找到不同版本（Remix / Live 等）">近似</span>' : ''}${t.preview_only ? '<span class="tag preview" title="这个音源只有约30秒试听，不是完整版">仅试听</span>' : ''}</div>
+    <div class="r-src">${t.source_label ? `<span class="tag src">${esc(t.source_label)}${t.latency_ms ? ' · ' + (t.latency_ms >= 1000 ? (t.latency_ms/1000).toFixed(1) + 's' : t.latency_ms + 'ms') : ''}</span>` : ''}${t.approx ? '<span class="tag approx" title="只找到不同版本（Remix / Live 等）">近似</span>' : ''}${t.preview_only ? '<span class="tag preview" title="这个音源只有约30秒试听，不是完整版">仅试听</span>' : ''}</div>
     <div class="r-act">
       <button class="a-play" title="播放">${ICON_PLAY}</button>
       <button class="a-dl" title="下载">${ICON_DL}</button>
