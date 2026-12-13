@@ -912,7 +912,7 @@ function startPlaylist(data) {
   $('#plName').title = data.name || '';
   $('#plStat').textContent = `匹配中 0 / ${data.total}`;
   $('#plPlayAll').disabled = true;
-  $('#plStop').disabled = false;
+  $('#plStop').hidden = false; $('#plStop').disabled = false;
 
   pl = { jobId: data.job_id, total: data.total, matched: 0,
          rows: new Array(data.total), order: new Array(data.total), es: null,
@@ -1005,7 +1005,7 @@ function exitPlaylist() {
   pl = null;
   $('#plBar').hidden = true;
   $('#plResume').hidden = true;
-  $('#plStop').disabled = false;
+  $('#plStop').hidden = false; $('#plStop').disabled = false;
   // leave no hidden rows behind for the next view (search / library
   // clear #results themselves, but the empty placeholder view does not)
   $('#plPager').hidden = true;
