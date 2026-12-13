@@ -1359,7 +1359,21 @@ document.querySelectorAll('.mainnav button').forEach((b) => {
 
 
 /* v8.8: one-time invite code, one per user */
-document.getElementById('inviteBtn').onclick = async () => {
-  const d = await fetch('/api/invite/create', { method: 'POST' }).then(r => r.json()).catch(() => null);
-  if (d && d.code) prompt('你的一次性邀请码（只能用一次）', d.code);
+async function showInvite(regenerate) {
+  const d = await fetch('/api/invite/create', { method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ regenerate: !!regenerate }) }).then(r => r.json()).catch(() => null);
+  if (!d || !d.code) return;
+  document.getElementById('inviteLink').value = `${location.origin}/login?invite=${d.code}`;
+  document.getElementById('inviteCodeText').textContent = d.code;
+  document.getElementById('inviteModal').hidden = false;
+}
+document.getElementById('inviteBtn').onclick = () => showInvite(false);
+document.getElementById('inviteClose').onclick = () => document.getElementById('inviteModal').hidden = true;
+document.getElementById('inviteRegen').onclick = (e) => { e.preventDefault(); showInvite(true); };
+document.getElementById('inviteCopy').onclick = async (e) => {
+  const input = document.getElementById('inviteLink');
+  input.select();
+  try { await navigator.clipboard.writeText(input.value); } catch { document.execCommand('copy'); }
+  e.target.textContent = '已复制';
+  setTimeout(() => e.target.textContent = '复制链接', 1500);
 };

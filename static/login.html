@@ -100,6 +100,12 @@
   if (next.charAt(0) !== '/') next = '/';
   function showError(msg) { err.textContent = msg; err.classList.add('show'); }
   user.focus();
+  if (params.get('invite')) {
+    setTimeout(() => {
+      document.getElementById('toggleReg').click();
+      document.getElementById('inviteCode').value = params.get('invite');
+    }, 0);
+  }
   var mode = 'login', captchaToken = '', turnstileToken = '';
   document.getElementById('toggleReg').onclick = async function (e) {
     e.preventDefault();

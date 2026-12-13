@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>声轨 · Soundtrack</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ccircle cx=%2750%27 cy=%2750%27 r=%2742%27 fill=%27%23ec4141%27/%3E%3Ccircle cx=%2750%27 cy=%2750%27 r=%2714%27 fill=%27%23121212%27/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=8.8">
+<link rel="stylesheet" href="/static/style.css?v=8.9">
 </head>
 <body>
 <div class="grain"></div>
@@ -229,8 +229,21 @@
   </div>
 </div>
 
+<div class="modal-scrim" id="inviteModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="邀请好友">
+    <div class="modal-head"><h3>邀请好友</h3><button type="button" id="inviteClose" aria-label="关闭">✕</button></div>
+    <div class="modal-body">
+      <p class="modal-hint">专属邀请链接，只能注册一次。复制发给朋友，打开就能注册。</p>
+      <div style="display:flex;gap:8px">
+        <input id="inviteLink" readonly style="flex:1;padding:12px;border-radius:10px;background:#232323;color:#eee;border:1px solid rgba(255,255,255,.12)">
+        <button type="button" id="inviteCopy" class="btn-primary" style="white-space:nowrap">复制链接</button>
+      </div>
+      <p class="modal-hint" style="margin-top:12px">邀请码：<b id="inviteCodeText"></b> · <a href="#" id="inviteRegen" style="color:#ec4141">作废并重新生成</a></p>
+    </div>
+  </div>
+</div>
 <audio id="audio" preload="none"></audio>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=8.8"></script>
+<script src="/static/app.js?v=8.9"></script>
 </body>
 </html>

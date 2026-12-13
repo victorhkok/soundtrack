@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "8.8"
+VERSION = "8.9"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -1922,9 +1922,12 @@ def _save_invites(invites):
 def api_invite_create():
     user = _current_user()
     invites = _invites()
-    for code, rec in invites.items():
+    regen = (request.get_json(silent=True) or {}).get('regenerate')
+    for code, rec in list(invites.items()):
         if rec.get('created_by') == user and not rec.get('used_by'):
-            return jsonify({'code': code})
+            if not regen:
+                return jsonify({'code': code})
+            del invites[code]
     code = secrets.token_hex(4)
     invites[code] = {'created_by': user, 'used_by': None}
     _save_invites(invites)
