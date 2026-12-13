@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "6.7"
+VERSION = "6.8"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -1452,7 +1452,7 @@ def _search_source_once(source, keyword, entry, budget):
 
 
 def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
-                 use_library=True, global_timeout=None):
+                 use_library=True, global_timeout=None, use_cache=True):
     """Match one playlist entry against the sources — in PARALLEL (v4.3).
 
     v4.2 tried sources one after another, each burning up to 15s: a
@@ -1469,7 +1469,7 @@ def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
     key = (_norm(entry['title']), _norm(entry.get('artist', '')),
            int(entry.get('duration_ms') or 0))
     with CACHE_LOCK:
-        if key in MATCH_CACHE:
+        if use_cache and key in MATCH_CACHE:
             return MATCH_CACHE[key]
 
     lib_preview = None
@@ -2587,10 +2587,12 @@ def _refresh_entry(entry):
     fresh = None
     if _netease_cookies() and 'NeteaseMusicClient' in sources:
         fresh = _match_entry(entry_data, ['NeteaseMusicClient'],
-                             per_source_timeout=5.0, use_library=False)
+                             per_source_timeout=5.0, use_library=False,
+                             use_cache=False)
     if not fresh:
         fresh = _match_entry(entry_data, sources,
-                             per_source_timeout=10.0, use_library=False)
+                             per_source_timeout=10.0, use_library=False,
+                             use_cache=False)
     _timing_log(f'stream refresh sec={time.time()-refresh_t0:.2f} ok={bool(fresh)} title={title!r}')
     if not fresh:
         return False
@@ -2668,8 +2670,20 @@ def api_stream(token):
     # keeps the proxy (visualizer needs same-origin/CORS).
     ua = request.headers.get('User-Agent') or ''
     if re.search(r'iPhone|iPad|iPod', ua):
-        _timing_log(f'stream redirect-direct song={getattr(song, "song_name", "")!r} source={entry.get("source")} range={request.headers.get("Range") or "-"}')
-        return redirect(url, code=302)
+        if entry.get('source') not in ('NeteaseMusicClient', 'MiguMusicClient',
+                                       'KugouMusicClient'):
+            # v6.8: old playlist entries matched to blocked aggregators
+            # (JBSou etc.) carry dead links; re-resolve to a live source
+            # before playing instead of redirecting to the dead URL.
+            if _refresh_entry(entry):
+                song = entry['song_info']
+                url = getattr(song, 'download_url', None)
+                ext = (str(song.ext) or 'mp3').lstrip('.').lower()
+        if entry.get('source') in ('NeteaseMusicClient', 'MiguMusicClient'):
+            _timing_log(f'stream redirect-direct song={getattr(song, "song_name", "")!r} source={entry.get("source")} range={request.headers.get("Range") or "-"}')
+            return redirect(url, code=302)
+        # Kugou (and anything else) proxies: direct Kugou CDN links error
+        # on iOS and the player looped refresh -> same song -> error.
 
     upstream_headers = dict(entry['headers'])
     range_header = request.headers.get('Range')
@@ -2758,7 +2772,7 @@ def api_stream_refresh(token):
     sources = _match_sources()  # v5.5: NetEase + Kugou + Migu only
     fresh = _match_entry({'title': title, 'artist': artist,
                           'duration_ms': 0},
-                         sources, use_library=False)
+                         sources, use_library=False, use_cache=False)
     if not fresh:
         return jsonify({'error': '无法重新解析'}), 502
     new_song, source = fresh
