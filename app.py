@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "6.0"
+VERSION = "6.1"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -2622,7 +2622,17 @@ def api_stream(token):
 
     upstream_headers = dict(entry['headers'])
     range_header = request.headers.get('Range')
+    # v6.1: iOS asks for the whole file (bytes=0-10862802) and the
+    # Cloudflare/InstaBox chain appears to buffer it, so playback waits
+    # 10s+ even though the server sends it in <1s. Cap each Range reply
+    # to 1 MiB; the player then pulls the next range progressively.
     if range_header:
+        m = re.match(r'bytes=(\d+)-(\d*)', range_header)
+        if m:
+            start = int(m.group(1))
+            end = int(m.group(2)) if m.group(2) else start + 1024 * 1024 - 1
+            end = min(end, start + 1024 * 1024 - 1)
+            range_header = f'bytes={start}-{end}'
         upstream_headers['Range'] = range_header
 
     stream_t0 = time.time()
@@ -2662,6 +2672,7 @@ def api_stream(token):
         'Cache-Control': 'no-cache',
         # <audio crossorigin="anonymous"> needs a CORS header to load at all
         'Access-Control-Allow-Origin': '*',
+        'X-Accel-Buffering': 'no',
     }
     for h in ('Content-Length', 'Content-Range'):
         if h in up.headers:
@@ -2671,7 +2682,7 @@ def api_stream(token):
         sent = 0
         first_chunk_sec = None
         try:
-            for chunk in up.iter_content(chunk_size=64 * 1024):
+            for chunk in up.iter_content(chunk_size=16 * 1024):
                 if chunk:
                     if first_chunk_sec is None:
                         first_chunk_sec = time.time() - stream_t0
