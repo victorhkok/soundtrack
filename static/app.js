@@ -157,9 +157,15 @@ function setStatus(busy, text) {
 /* result rows                                                         */
 /* ------------------------------------------------------------------ */
 function rowInner(t) {
-  // v6.2: no cover requests in result rows. Proxyman showed cover/lyric
-  // requests queueing 10s+ on the tunnel and starving the audio stream.
-  const cover = `<span class="ph">♪</span>`;
+  // v7.0: row covers load straight from the upstream CDN (100px thumb),
+  // never through the tunnel, so they cannot starve the audio stream.
+  const thumb = t.cover_url
+    ? t.cover_url + (t.cover_url.includes('music.126.net') && !t.cover_url.includes('param=')
+        ? (t.cover_url.includes('?') ? '&' : '?') + 'param=100y100' : '')
+    : '';
+  const cover = thumb
+    ? `<img src="${esc(thumb)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="ph" style="display:none">♪</span>`
+    : `<span class="ph">♪</span>`;
   return `
     <div class="r-cover">
       ${cover}
@@ -167,7 +173,7 @@ function rowInner(t) {
     </div>
     <div class="r-title">
       <div class="name">${esc(t.song_name)}</div>
-      <div class="artist">${esc(t.singers)}</div>
+      <div class="artist">${esc(t.singers)}${t.album ? ' - ' + esc(t.album) : ''}</div>
     </div>
     <div class="r-album">${esc(t.album) || '—'}</div>
     <div class="r-dur">${esc(t.duration) || '—'}</div>
@@ -1086,7 +1092,7 @@ function libRowInner(t) {
     </div>
     <div class="r-title">
       <div class="name">${esc(t.song_name)}</div>
-      <div class="artist">${esc(t.singers)}</div>
+      <div class="artist">${esc(t.singers)}${t.album ? ' - ' + esc(t.album) : ''}</div>
     </div>
     <div class="r-album">${esc(t.album) || '—'}</div>
     <div class="r-dur">${esc(t.duration) || '—'}</div>
