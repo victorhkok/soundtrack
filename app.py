@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "5.3"
+VERSION = "5.4"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -501,14 +501,15 @@ def _match_sources():
         return MATCH_SOURCES + ['NeteaseMusicClient']
     return list(MATCH_SOURCES)
 
-SEARCH_SIZE_PER_SOURCE = 8       # how many tracks to try to resolve per source
+SEARCH_SIZE_PER_SOURCE = 4       # v5.4: fewer candidates per source; each
+                                 # candidate parse is a network round-trip
 SEARCH_LOCAL_LIMIT = 20        # v4.8: local library rows shown first, at most
-SEARCH_TOTAL_CAP = 40          # v4.8: total results per search (local + network)
-PER_SOURCE_TIMEOUT = 15          # v5.3: primary search wave budget; the old
+SEARCH_TOTAL_CAP = 24          # v5.4: enough choice without waiting for 40
+PER_SOURCE_TIMEOUT = 10          # v5.4: primary search wave budget; the old
                                  # 60s made every search wait for the slowest
                                  # of all 52 sources when results were < cap
-SEARCH_FALLBACK_TIMEOUT = 20     # second wave, only when primary is thin
-SEARCH_FALLBACK_MIN_RESULTS = 8  # start wave 2 only below this many results
+SEARCH_FALLBACK_TIMEOUT = 15     # second wave, only when primary is thin
+SEARCH_FALLBACK_MIN_RESULTS = 5  # start wave 2 only below this many results
 # v5.3 fast allocation: search used to start ALL 52 supported sources at
 # once (the 'default' flag was ignored), each resolving up to 8 candidates.
 # Now wave 1 is the sources that actually work for this account/egress;
