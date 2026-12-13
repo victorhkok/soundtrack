@@ -1223,7 +1223,7 @@ async function loadHistory() {
   list.innerHTML = '<li class="history-empty">加载中…</li>';
   wrap.hidden = false;
   const res = await fetch('/api/playlists').then((r) => r.json()).catch(() => null);
-  if (!res || !res.playlists) { list.innerHTML = '<li class="history-empty">历史记录读取失败</li>'; return; }
+  if (!res || !res.playlists) { list.innerHTML = '<li class="history-empty">还没有歌单</li>'; return; }
   const rows = res.playlists;
   $('#historyCount').textContent = rows.length ? `（${rows.length}）` : '';
   if (!rows.length) { list.innerHTML = '<li class="history-empty">还没有导入记录，导入一次歌单后会出现在这里</li>'; return; }
@@ -1237,7 +1237,7 @@ async function loadHistory() {
         <div class="history-meta">${r.matched} / ${r.total} 首 · ${fmtHistDate(r.updated_at || r.created_at)}</div>
       </div>
       <button type="button" class="history-rematch">重新匹配</button>
-      <button type="button" class="history-del" title="删除这条记录">✕</button>`;
+      <button type="button" class="history-del" title="删除这个歌单">删除</button>`;
     li.querySelector('.history-rematch').onclick = async () => {
       const data = await fetch(`/api/playlists/${r.id}/rematch`, { method: 'POST' }).then((x) => x.json()).catch(() => null);
       if (!data || !data.job_id) { toast('重新匹配失败'); return; }
@@ -1245,9 +1245,11 @@ async function loadHistory() {
       startPlaylist(data);
     };
     li.querySelector('.history-del').onclick = async () => {
+      if (!confirm(`删除歌单「${r.name}」？`)) return;
       const ok = await fetch(`/api/playlists/${r.id}`, { method: 'DELETE' }).then((x) => x.ok).catch(() => false);
       if (ok) loadHistory();
     };
+    li.querySelector('.history-main').onclick = () => li.querySelector('.history-rematch').click();
     list.appendChild(li);
   });
 }
