@@ -1324,8 +1324,7 @@ document.querySelectorAll('.mainnav button').forEach((b) => {
     document.querySelectorAll('.mainnav button').forEach(x => x.classList.toggle('on', x === b));
     const nav = b.dataset.nav;
     if (nav === 'discover') { document.getElementById('searchInput').focus(); }
-    if (nav === 'mine') { document.getElementById('libBtn').click(); }
-    if (nav === 'playlists') { document.getElementById('importBtn').click(); }
+    if (nav === 'mine') { openMyMusic(); }
     if (nav === 'downloads') { loadDlHistory(); document.getElementById('dlDrawer').classList.add('open'); }
     if (nav === 'hot') {
       const data = await fetch('/api/hot?chart=hot').then(r => r.json()).catch(() => null);
@@ -1376,4 +1375,41 @@ document.getElementById('inviteCopy').onclick = async (e) => {
   try { await navigator.clipboard.writeText(input.value); } catch { document.execCommand('copy'); }
   e.target.textContent = '已复制';
   setTimeout(() => e.target.textContent = '复制链接', 1500);
+};
+
+
+/* v9.0: My Music - imported playlists sidebar */
+async function openMyMusic() {
+  const panel = document.getElementById('myMusicPanel');
+  panel.classList.add('open');
+  const list = document.getElementById('myMusicList');
+  list.innerHTML = '<li class="history-empty">加载中…</li>';
+  const res = await fetch('/api/playlists').then(r => r.json()).catch(() => null);
+  const rows = (res && res.playlists) || [];
+  if (!rows.length) { list.innerHTML = '<li class="history-empty">还没有导入歌单，点「+ 导入」添加</li>'; return; }
+  list.innerHTML = '';
+  rows.forEach((r, i) => {
+    const li = document.createElement('li');
+    li.className = 'mymusic-item';
+    li.innerHTML = `<div class="mymusic-cover">${i + 1}</div>
+      <div class="history-main"><div class="history-name">${esc(r.name)}</div>
+      <div class="history-meta">${r.matched} / ${r.total} 首</div></div>
+      <button type="button" class="history-del">删除</button>`;
+    li.querySelector('.history-main').onclick = async () => {
+      const data = await fetch(`/api/playlists/${r.id}/rematch`, { method: 'POST' }).then(x => x.json()).catch(() => null);
+      if (data && data.job_id) { panel.classList.remove('open'); startPlaylist(data); }
+    };
+    li.querySelector('.history-del').onclick = async (e) => {
+      e.stopPropagation();
+      if (!confirm(`删除歌单「${r.name}」？`)) return;
+      await fetch(`/api/playlists/${r.id}`, { method: 'DELETE' }).catch(() => null);
+      openMyMusic();
+    };
+    list.appendChild(li);
+  });
+}
+document.getElementById('myMusicClose').onclick = () => document.getElementById('myMusicPanel').classList.remove('open');
+document.getElementById('myMusicImport').onclick = () => {
+  document.getElementById('myMusicPanel').classList.remove('open');
+  document.getElementById('importBtn').click();
 };

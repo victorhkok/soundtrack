@@ -651,3 +651,13 @@ body.is-playing .srcbar{max-height:0;opacity:0;overflow:hidden}
 
 .history-main{cursor:pointer}
 .history-del{color:#ff6b6b}
+
+/* v9.0 My Music sidebar */
+.mymusic-panel{position:fixed;left:0;top:0;bottom:0;width:320px;max-width:88vw;background:#1a1a1a;z-index:60;transform:translateX(-105%);transition:transform .25s;overflow-y:auto;border-right:1px solid rgba(255,255,255,.08)}
+.mymusic-panel.open{transform:none}
+.mymusic-sub{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;color:#eee;font-size:14px}
+.mymusic-sub button{background:none;border:1px solid rgba(255,255,255,.2);color:#ddd;border-radius:6px;padding:3px 10px;cursor:pointer}
+.mymusic-list{list-style:none}
+.mymusic-item{display:flex;gap:12px;align-items:center;padding:10px 16px;cursor:pointer}
+.mymusic-item:hover{background:rgba(255,255,255,.05)}
+.mymusic-cover{width:44px;height:44px;border-radius:6px;background:#2a2a2a;color:#ec4141;display:grid;place-items:center;font-weight:700;flex:none}

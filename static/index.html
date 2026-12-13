@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>声轨 · Soundtrack</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ccircle cx=%2750%27 cy=%2750%27 r=%2742%27 fill=%27%23ec4141%27/%3E%3Ccircle cx=%2750%27 cy=%2750%27 r=%2714%27 fill=%27%23121212%27/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=8.9">
+<link rel="stylesheet" href="/static/style.css?v=9.0">
 </head>
 <body>
 <div class="grain"></div>
@@ -24,7 +24,6 @@
   <nav class="mainnav">
     <button type="button" data-nav="discover" class="on">发现音乐</button>
     <button type="button" data-nav="mine">我的音乐</button>
-    <button type="button" data-nav="playlists">我的歌单</button>
     <button type="button" data-nav="hot">热门榜单</button>
     <button type="button" data-nav="downloads">下载管理</button>
   </nav>
@@ -113,6 +112,13 @@
     <p>输入关键词，结果会随搜索逐条浮现 —— 不必等待整页加载。</p>
   </div>
 </main>
+
+<aside class="mymusic-panel" id="myMusicPanel">
+  <div class="lyrics-head"><span>我的音乐</span><button id="myMusicClose" aria-label="关闭">✕</button></div>
+  <div class="mymusic-sub">创建的歌单 <button type="button" id="myMusicImport">+ 导入</button></div>
+  <ul class="mymusic-list" id="myMusicList"></ul>
+  <p class="modal-hint" style="padding:12px">支持导入：网易云、QQ音乐、酷狗、汽水音乐歌单链接，或粘贴曲目文本。</p>
+</aside>
 
 <!-- Lyrics panel -->
 <aside class="lyrics-panel" id="lyricsPanel">
@@ -244,6 +250,6 @@
 </div>
 <audio id="audio" preload="none"></audio>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=8.9"></script>
+<script src="/static/app.js?v=9.0"></script>
 </body>
 </html>

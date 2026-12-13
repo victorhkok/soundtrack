@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "8.9"
+VERSION = "9.0"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -1287,6 +1287,35 @@ def _parse_json(raw):
     return out
 
 
+def _qq_from_id(pid):
+    '''QQ Music playlist via public API.'''
+    try:
+        r = _http_get(f'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid={pid}&format=json',
+                      headers={'User-Agent': BROWSER_UA, 'Referer': 'https://y.qq.com/'}, timeout=15).json()
+        cd = (r.get('cdlist') or [{}])[0]
+        entries = []
+        for t in cd.get('songlist') or []:
+            entries.append({'title': t.get('name') or t.get('songname') or '',
+                            'artist': '/'.join(a.get('name','') for a in (t.get('singer') or [])),
+                            'duration_ms': (t.get('interval') or 0) * 1000})
+        return cd.get('dissname') or 'QQ音乐歌单', [e for e in entries if e['title']]
+    except Exception:
+        return 'QQ音乐歌单', []
+
+def _kugou_from_url(url):
+    '''Kugou share page: scrape embedded song names (best effort).'''
+    try:
+        html = _http_get(url, headers={'User-Agent': BROWSER_UA}, timeout=15).text
+        pairs = re.findall(r'"FileName":"([^"]+)"', html)
+        entries = []
+        for fn in pairs:
+            if ' - ' in fn:
+                artist, title = fn.split(' - ', 1)
+                entries.append({'title': title.strip(), 'artist': artist.strip()})
+        return '酷狗歌单', entries
+    except Exception:
+        return '酷狗歌单', []
+
 def parse_playlist_input(raw):
     raw = (raw or '').strip()
     if not raw:
@@ -1313,6 +1342,19 @@ def parse_playlist_input(raw):
                     raise ValueError('歌单读取失败：' +
                                      (NETEASE_LAST_ERR or '歌单已删除或接口限流，稍后再试'))
                 return {'name': name, 'kind': 'netease', 'entries': entries}
+            if 'y.qq.com' in url or 'qq.com' in url:
+                m = re.search(r'(?:id=|playlist/)(\d{5,})', url)
+                if not m:
+                    raise ValueError('QQ音乐链接里没有歌单 ID')
+                name, entries = _qq_from_id(m.group(1))
+                if not entries:
+                    raise ValueError('QQ音乐歌单读取失败，可能是私密歌单')
+                return {'name': name, 'kind': 'qq', 'entries': entries}
+            if 'kugou.com' in url:
+                name, entries = _kugou_from_url(url)
+                if not entries:
+                    raise ValueError('酷狗歌单读取失败，请把曲目文本粘贴进来')
+                return {'name': name, 'kind': 'kugou', 'entries': entries}
             if 'qishui' in url or 'douyin.com' in url:
                 try:
                     name, entries = _soda_from_url(url)
@@ -1322,7 +1364,7 @@ def parse_playlist_input(raw):
                     raise ValueError('这个汽水/抖音链接是前端渲染的，抓不到曲目。'
                                      '请把歌单导出为文本，或从 App「分享文本」复制后粘贴进来')
                 return {'name': name, 'kind': 'soda', 'entries': entries}
-        raise ValueError('链接不是网易云或汽水歌单，请直接粘贴曲目文本')
+        raise ValueError('链接不是网易云/QQ/酷狗/汽水歌单，请直接粘贴曲目文本')
 
     # bare playlist id (用户有时只复制到数字)
     if re.fullmatch(r'\d{6,14}', raw):
