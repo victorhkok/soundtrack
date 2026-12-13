@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "9.4"
+VERSION = "9.5"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -2057,6 +2057,19 @@ def api_admin_delete(username):
         return jsonify({'error': '无权限'}), 403
     users = _registered_users()
     users.pop(username, None)
+    _save_registered(users)
+    return jsonify({'ok': True})
+
+
+@app.route('/api/admin/reset', methods=['POST'])
+def api_admin_reset():
+    if _current_user() not in _auth_users():
+        return jsonify({'error': '无权限'}), 403
+    username = (request.get_json(silent=True) or {}).get('user', '')
+    users = _registered_users()
+    if username not in users:
+        return jsonify({'error': '用户不存在'}), 404
+    users[username]['salt'], users[username]['hash'] = _hash_pw('123456')
     _save_registered(users)
     return jsonify({'ok': True})
 

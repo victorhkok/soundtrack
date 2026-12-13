@@ -1464,17 +1464,7 @@ document.querySelectorAll('[data-menu]').forEach(b => b.onclick = async () => {
       location.reload();
     }
   }
-  if (k === 'admin') {
-    const d = await fetch('/api/admin/users').then(r => r.json()).catch(() => null);
-    if (!d) return;
-    const lines = ['管理员：' + d.admins.join(', '), '注册用户：'];
-    d.users.forEach(u => lines.push(`${u.user}（${u.nickname}）`));
-    const del = prompt(lines.join('\n') + '\n\n输入要删除的用户名（留空取消）');
-    if (del) {
-      await fetch(`/api/admin/users/${encodeURIComponent(del.trim())}`, { method: 'DELETE' });
-      toast('已删除 ' + del.trim());
-    }
-  }
+  if (k === 'admin') openAdmin();
 });
 
 
@@ -1546,3 +1536,40 @@ async function openToplist() {
     if (data && data.job_id) startPlaylist(data);
   });
 }
+
+
+/* v9.5: user admin modal */
+async function openAdmin() {
+  const modal = document.getElementById('adminModal');
+  const body = document.getElementById('adminBody');
+  modal.hidden = false;
+  body.innerHTML = '<p class="modal-hint">加载中…</p>';
+  const d = await fetch('/api/admin/users').then(r => r.json()).catch(() => null);
+  if (!d) { body.innerHTML = '<p class="modal-hint">读取失败</p>'; return; }
+  let html = '<h4 class="admin-h">管理员账号</h4><div class="admin-tags">' +
+    d.admins.map(a => `<span class="admin-tag">${esc(a)}</span>`).join('') + '</div>';
+  html += '<h4 class="admin-h">注册用户（' + d.users.length + '）</h4>';
+  if (!d.users.length) html += '<p class="modal-hint">还没有注册用户</p>';
+  d.users.forEach(u => {
+    html += `<div class="admin-row">
+      <div class="admin-avatar">${esc((u.nickname || u.user).slice(0,1).toUpperCase())}</div>
+      <div class="history-main"><div class="history-name">${esc(u.nickname)}</div>
+      <div class="history-meta">@${esc(u.user)}</div></div>
+      <button type="button" class="history-rematch" data-reset="${esc(u.user)}">重置密码</button>
+      <button type="button" class="history-del" data-del="${esc(u.user)}">删除</button>
+    </div>`;
+  });
+  body.innerHTML = html;
+  body.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (!confirm(`删除用户 ${b.dataset.del}？`)) return;
+    await fetch(`/api/admin/users/${encodeURIComponent(b.dataset.del)}`, { method: 'DELETE' });
+    openAdmin();
+  });
+  body.querySelectorAll('[data-reset]').forEach(b => b.onclick = async () => {
+    if (!confirm(`把 ${b.dataset.reset} 的密码重置为 123456？`)) return;
+    await fetch('/api/admin/reset', { method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ user: b.dataset.reset }) });
+    toast('已重置为 123456');
+  });
+}
+document.getElementById('adminClose').onclick = () => document.getElementById('adminModal').hidden = true;
