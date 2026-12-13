@@ -75,7 +75,7 @@ class MiguMusicClient(BaseMusicClient):
         else:
             headers =  {"Content-Type": "application/json;charset=UTF-8", "birth": "h5page", "signature": "1"}
             for music_quality in sorted((search_result.get('rateFormats', []) or []) + (search_result.get('newRateFormats', []) or []) + (search_result.get('audioFormats', []) or []), key=lambda x: int(safe_obtain_filesize_func(x)), reverse=True):
-                if (not isinstance(music_quality, dict)) or (not (format_type := music_quality.get('formatType'))) or (not (resource_type := music_quality.get('resourceType'))) or (format_type in {'Z3D'}): continue # Z3D is encrypted audio format
+                if (not isinstance(music_quality, dict)) or (not (format_type := music_quality.get('formatType'))) or (not (resource_type := music_quality.get('resourceType'))) or (format_type not in {'HQ', 'PQ', 'LQ'}): continue # v5.7: cap at HQ mp3, skip FLAC tiers
                 params = [("contentId", content_id), ("copyrightId", copyright_id), ("resourceType", resource_type), ("netType", "01"), ("toneFlag", format_type), ("scene", ""), ("lowerQualityContentId", content_id)]
                 with suppress(Exception): (resp := self.get(f"https://c.musicapp.migu.cn/strategy/listen-url/h5/v2.4", params=params, headers=headers, **request_overrides)).raise_for_status()
                 if not locals().get('resp') or not hasattr(locals().get('resp'), 'text'): continue

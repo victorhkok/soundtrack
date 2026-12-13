@@ -663,7 +663,7 @@ class NeteaseMusicClient(BaseMusicClient):
             # v5.6: 8 quality tiers x one EAPI round-trip each made a
             # failed official parse cost ~5.5s/song. Three tiers are enough
             # to decide playability (lossless -> exhigh -> standard).
-            for music_quality in ('lossless', 'exhigh', 'standard'):
+            for music_quality in ('exhigh', 'standard'):  # v5.7: cap at 320k, FLAC was too slow to stream
                 if song_info_flac.with_valid_download_url and MUSIC_QUALITIES.index(music_quality) >= MUSIC_QUALITIES.index(song_info_flac.raw_data.get('quality', MUSIC_QUALITIES[-1])): song_info = song_info_flac; break
                 params = {'ids': [song_id], 'level': music_quality, 'encodeType': ('mp4' if music_quality == 'dolby' else 'flac'), 'header': json.dumps({"os": "pc", "appver": "", "osver": "", "deviceId": "pyncm!", "requestId": str(random.randrange(20000000, 30000000))}), **({'immerseType': 'c51'} if music_quality == 'sky' else {})}
                 params = EapiCryptoUtils.encryptparams(url='https://interface3.music.163.com/eapi/song/enhance/player/url/v1', payload=params)

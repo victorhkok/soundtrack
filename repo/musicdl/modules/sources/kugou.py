@@ -320,7 +320,7 @@ class KugouMusicClient(BaseMusicClient):
             with suppress(Exception): duration_in_secs = 0; duration_in_secs = float(search_result.get('duration', 0) or search_result.get('Duration', 0) or 0) or (float(search_result.get('timelen', 0) or 0) / 1000)
             # With a logged-in token, flac/320/128 is enough to decide
             # playability; trying every viper tier first only adds latency.
-            qualities = ('flac', '320', '128') if (self.default_cookies or request_overrides.get('cookies')) else MUSIC_QUALITIES
+            qualities = ('320', '128')  # v5.7: cap at 320k if (self.default_cookies or request_overrides.get('cookies')) else MUSIC_QUALITIES
             for music_quality in qualities:
                 if ('impersonate' not in (per_request_overrides := copy.deepcopy(request_overrides))) and self.enable_curl_cffi: per_request_overrides['impersonate'] = random.choice(self.cc_impersonates)
                 per_request_overrides['proxies'] = per_request_overrides.pop('proxies', None) or self._autosetproxies()
