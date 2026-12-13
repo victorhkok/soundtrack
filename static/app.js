@@ -157,9 +157,9 @@ function setStatus(busy, text) {
 /* result rows                                                         */
 /* ------------------------------------------------------------------ */
 function rowInner(t) {
-  const cover = t.cover_url
-    ? `<img src="/api/cover/${t.token}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="ph" style="display:none">♪</span>`
-    : `<span class="ph">♪</span>`;
+  // v6.2: no cover requests in result rows. Proxyman showed cover/lyric
+  // requests queueing 10s+ on the tunnel and starving the audio stream.
+  const cover = `<span class="ph">♪</span>`;
   return `
     <div class="r-cover">
       ${cover}
@@ -251,17 +251,23 @@ function play(token) {
   updateLyricsNow(t);
   const cv = $('#npCover');
   cv.innerHTML = `<div class="np-cover-fallback">♪</div>`;
-  if (t.cover_url) {
-    const img = new Image();
-    img.onload = () => { cv.innerHTML = ''; cv.appendChild(img); };
-    img.src = `/api/cover/${token}`;
-  }
+  // v6.2: cover + lyrics only after audio is actually playing, so they
+  // never compete with the stream for the tunnel's connections.
+  const deferMeta = () => {
+    if (currentToken !== token) return;
+    if (t.cover_url) {
+      const img = new Image();
+      img.onload = () => { cv.innerHTML = ''; cv.appendChild(img); };
+      img.src = `/api/cover/${token}`;
+    }
+    loadLyrics(token);
+  };
+  if (!audio.paused && audio.readyState >= 3) deferMeta();
+  else audio.addEventListener('playing', deferMeta, { once: true });
 
   document.querySelectorAll('.row.playing').forEach(r => r.classList.remove('playing'));
   const row = document.querySelector(`.row[data-token="${token}"]`);
   if (row) row.classList.add('playing');
-
-  loadLyrics(token);
 }
 
 function step(dir) {
