@@ -1465,6 +1465,15 @@ document.querySelectorAll('[data-menu]').forEach(b => b.onclick = async () => {
     }
   }
   if (k === 'admin') openAdmin();
+  if (k === 'password') {
+    const old = prompt('当前密码');
+    if (!old) return;
+    const nw = prompt('新密码（至少 6 位）');
+    if (!nw) return;
+    const r = await fetch('/api/password', { method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ old, new: nw }) }).then(x => x.json()).catch(() => null);
+    toast(r && r.ok ? '密码已修改' : (r && r.error) || '修改失败');
+  }
 });
 
 

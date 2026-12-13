@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "9.6"
+VERSION = "9.7"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -2070,6 +2070,24 @@ def api_admin_reset():
     if username not in users:
         return jsonify({'error': '用户不存在'}), 404
     users[username]['salt'], users[username]['hash'] = _hash_pw('123456')
+    _save_registered(users)
+    return jsonify({'ok': True})
+
+
+@app.route('/api/password', methods=['POST'])
+def api_password():
+    user = _current_user()
+    data = request.get_json(silent=True) or {}
+    old, new = data.get('old') or '', data.get('new') or ''
+    if len(new) < 6:
+        return jsonify({'error': '新密码至少 6 位'}), 400
+    env_users = _auth_users()
+    ok = (user in env_users and secrets.compare_digest(old, env_users[user])) or _check_registered(user, old)
+    if not ok:
+        return jsonify({'error': '当前密码不对'}), 401
+    users = _registered_users()
+    rec = users.setdefault(user, {})
+    rec['salt'], rec['hash'] = _hash_pw(new)
     _save_registered(users)
     return jsonify({'ok': True})
 
