@@ -604,3 +604,6 @@ body.is-playing .srcbar{max-height:0;opacity:0;overflow:hidden}
   .lyrics-scroll .lr.active{color:#fff;font-weight:600}
   .placeholder-viz span{background:var(--netease-red)}
 }
+
+/* v7.4: [hidden] must win over svg display rules (play+pause both showed) */
+[hidden]{display:none!important}
