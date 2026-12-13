@@ -661,3 +661,12 @@ body.is-playing .srcbar{max-height:0;opacity:0;overflow:hidden}
 .mymusic-item{display:flex;gap:12px;align-items:center;padding:10px 16px;cursor:pointer}
 .mymusic-item:hover{background:rgba(255,255,255,.05)}
 .mymusic-cover{width:44px;height:44px;border-radius:6px;background:#2a2a2a;color:#ec4141;display:grid;place-items:center;font-weight:700;flex:none}
+
+/* v9.2 avatar menu */
+.userbox{position:relative;margin-left:8px}
+.avatar{width:38px;height:38px;border-radius:50%;border:2px solid #ec4141;background:#2a2a2a;color:#fff;font-weight:700;cursor:pointer}
+.usermenu{position:absolute;right:0;top:48px;width:200px;background:#2b2b2b;border-radius:8px;box-shadow:0 10px 30px rgba(0,0,0,.5);z-index:80;padding:6px 0}
+.usermenu-head{padding:10px 16px;border-bottom:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column}
+.usermenu-head span{color:#999;font-size:12px}
+.usermenu button{display:block;width:100%;text-align:left;background:none;border:none;color:#ddd;padding:11px 16px;cursor:pointer;font-size:14px}
+.usermenu button:hover{background:rgba(255,255,255,.07);color:#fff}

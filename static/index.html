@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>声轨 · Soundtrack</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ccircle cx=%2750%27 cy=%2750%27 r=%2742%27 fill=%27%23ec4141%27/%3E%3Ccircle cx=%2750%27 cy=%2750%27 r=%2714%27 fill=%27%23121212%27/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=9.1">
+<link rel="stylesheet" href="/static/style.css?v=9.2">
 </head>
 <body>
 <div class="grain"></div>
@@ -28,16 +28,16 @@
     <button type="button" data-nav="downloads">下载管理</button>
   </nav>
 
-    <button type="button" class="import-btn" id="libBtn" title="本地离线库：匹配成功 / 播放过的歌都在这里">
+    <button type="button" class="import-btn" id="libBtn" hidden title="本地离线库：匹配成功 / 播放过的歌都在这里">
       本地库
     </button>
 
-    <button type="button" class="import-btn" id="inviteBtn" title="生成一次性邀请码">邀请</button>
-    <button type="button" class="import-btn" id="logoutBtn" title="退出登录，回到登录页">
+    <button type="button" class="import-btn" id="inviteBtn" hidden title="生成一次性邀请码">邀请</button>
+    <button type="button" class="import-btn" id="logoutBtn" hidden title="退出登录，回到登录页">
       退出
     </button>
 
-    <button type="button" class="import-btn" id="importBtn" title="导入网易云歌单 / 粘贴曲目列表">
+    <button type="button" class="import-btn" id="importBtn" hidden title="导入网易云歌单 / 粘贴曲目列表">
       <svg viewBox="0 0 24 24" width="14" height="14"><path d="M4 6h11M4 12h11M4 18h7M18 12v7m0 0l-3-3m3 3l3-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       导入歌单
     </button>
@@ -47,6 +47,18 @@
     <input id="searchInput" type="text" placeholder="搜索歌曲、艺人…" spellcheck="false">
     <button type="submit" id="searchBtn">搜索</button>
   </form>
+<div class="userbox">
+    <button type="button" id="avatarBtn" class="avatar" title="我的账号">?</button>
+    <div class="usermenu" id="userMenu" hidden>
+      <div class="usermenu-head"><b id="menuNickname"></b><span id="menuUser"></span></div>
+      <button type="button" data-menu="profile">我的主页</button>
+      <button type="button" data-menu="import">导入歌单</button>
+      <button type="button" data-menu="library">本地库</button>
+      <button type="button" data-menu="invite">邀请好友</button>
+      <button type="button" data-menu="admin" id="menuAdmin" hidden>用户管理</button>
+      <button type="button" data-menu="logout">退出</button>
+    </div>
+  </div>
 </header>
 
 <div class="srcbar" id="srcbar"><span class="sourcebar-hint" id="searchStatus"></span></div>
@@ -251,6 +263,6 @@
 </div>
 <audio id="audio" preload="none"></audio>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=9.1"></script>
+<script src="/static/app.js?v=9.2"></script>
 </body>
 </html>

@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "9.1"
+VERSION = "9.2"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -2020,6 +2020,45 @@ def api_register():
     _save_invites(invites)
     resp = jsonify({'ok': True, 'user': username})
     return _set_auth_cookie(resp, username)
+
+
+@app.route('/api/me')
+def api_me():
+    user = _current_user()
+    rec = _registered_users().get(user, {})
+    return jsonify({'user': user, 'nickname': rec.get('nickname') or user,
+                    'admin': user in _auth_users()})
+
+@app.route('/api/profile', methods=['POST'])
+def api_profile():
+    user = _current_user()
+    data = request.get_json(silent=True) or {}
+    users = _registered_users()
+    rec = users.setdefault(user, {})
+    if data.get('nickname'):
+        rec['nickname'] = str(data['nickname'])[:32]
+    if data.get('password'):
+        rec['salt'], rec['hash'] = _hash_pw(str(data['password']))
+    _save_registered(users)
+    return jsonify({'ok': True})
+
+@app.route('/api/admin/users')
+def api_admin_users():
+    if _current_user() not in _auth_users():
+        return jsonify({'error': '无权限'}), 403
+    users = _registered_users()
+    return jsonify({'users': [{'user': u, 'nickname': r.get('nickname') or u}
+                               for u, r in users.items()],
+                    'admins': list(_auth_users())})
+
+@app.route('/api/admin/users/<username>', methods=['DELETE'])
+def api_admin_delete(username):
+    if _current_user() not in _auth_users():
+        return jsonify({'error': '无权限'}), 403
+    users = _registered_users()
+    users.pop(username, None)
+    _save_registered(users)
+    return jsonify({'ok': True})
 
 
 @app.route('/api/logout', methods=['POST'])

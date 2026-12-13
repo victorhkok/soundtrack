@@ -1432,3 +1432,46 @@ document.getElementById('plDownloadAll').onclick = async (e) => {
   btn.disabled = false;
   toast(`已开始下载 ${done} 首`);
 };
+
+/* v9.2: avatar menu, profile, user admin */
+(async () => {
+  const me = await fetch('/api/me').then(r => r.json()).catch(() => null);
+  if (!me || !me.user) return;
+  document.getElementById('avatarBtn').textContent = (me.nickname || me.user).slice(0, 1).toUpperCase();
+  document.getElementById('menuNickname').textContent = me.nickname;
+  document.getElementById('menuUser').textContent = '@' + me.user + (me.admin ? ' · 管理员' : '');
+  document.getElementById('menuAdmin').hidden = !me.admin;
+})();
+document.getElementById('avatarBtn').onclick = (e) => {
+  e.stopPropagation();
+  const m = document.getElementById('userMenu');
+  m.hidden = !m.hidden;
+};
+document.addEventListener('click', () => document.getElementById('userMenu').hidden = true);
+document.querySelectorAll('[data-menu]').forEach(b => b.onclick = async () => {
+  document.getElementById('userMenu').hidden = true;
+  const k = b.dataset.menu;
+  if (k === 'import') document.getElementById('importBtn').click();
+  if (k === 'library') document.getElementById('libBtn').click();
+  if (k === 'invite') document.getElementById('inviteBtn').click();
+  if (k === 'logout') document.getElementById('logoutBtn').click();
+  if (k === 'profile') {
+    const nick = prompt('昵称', document.getElementById('menuNickname').textContent);
+    if (nick) {
+      await fetch('/api/profile', { method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ nickname: nick }) });
+      location.reload();
+    }
+  }
+  if (k === 'admin') {
+    const d = await fetch('/api/admin/users').then(r => r.json()).catch(() => null);
+    if (!d) return;
+    const lines = ['管理员：' + d.admins.join(', '), '注册用户：'];
+    d.users.forEach(u => lines.push(`${u.user}（${u.nickname}）`));
+    const del = prompt(lines.join('\n') + '\n\n输入要删除的用户名（留空取消）');
+    if (del) {
+      await fetch(`/api/admin/users/${encodeURIComponent(del.trim())}`, { method: 'DELETE' });
+      toast('已删除 ' + del.trim());
+    }
+  }
+});
