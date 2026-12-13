@@ -632,3 +632,11 @@ body.is-playing .srcbar{max-height:0;opacity:0;overflow:hidden}
 .seek-buffered{position:absolute;left:0;top:0;height:100%;width:0;background:#5a5a5a;border-radius:inherit}
 .seek-fill{position:relative;z-index:1}
 .seek-knob{z-index:2}
+
+/* v8.2 NetEase search page */
+.search-head{padding:14px 8px 0}
+.search-count{font-size:15px;color:#eee;margin-bottom:12px}
+.search-tabs{display:flex;gap:26px;border-bottom:1px solid rgba(255,255,255,.08);padding-bottom:0}
+.search-tabs span{padding:8px 2px;font-size:14px;color:#999}
+.search-tabs span.on{color:#fff;border-bottom:2px solid var(--netease-red)}
+.pager-pages button.on{background:var(--netease-red);color:#fff}

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>声轨 · Soundtrack</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ccircle cx=%2750%27 cy=%2750%27 r=%2742%27 fill=%27%23ec4141%27/%3E%3Ccircle cx=%2750%27 cy=%2750%27 r=%2714%27 fill=%27%23121212%27/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=8.1">
+<link rel="stylesheet" href="/static/style.css?v=8.2">
 </head>
 <body>
 <div class="grain"></div>
@@ -67,6 +67,10 @@
       <button type="button" id="libClose">退出本地库</button>
     </div>
   </div>
+  <div class="search-head" id="searchHead" hidden>
+    <div class="search-count" id="searchCount"></div>
+    <div class="search-tabs"><span class="on">单曲</span><span>歌手</span><span>专辑</span><span>歌单</span><span>歌词</span></div>
+  </div>
   <div class="results-head" id="resultsHead" hidden>
     <span class="col col-cover"></span>
     <span class="col col-title">曲目</span>
@@ -77,6 +81,12 @@
     <span class="col col-act"></span>
   </div>
   <ul class="results" id="results"></ul>
+  <div class="pager" id="searchPager" hidden>
+    <button type="button" id="searchPrev">‹ 上一页</button>
+    <span class="pager-pages" id="searchPages"></span>
+    <span class="pager-info" id="searchPageInfo"></span>
+    <button type="button" id="searchNext">下一页 ›</button>
+  </div>
 
   <!-- 歌单分页（v4.6）：歌单最多 300 首，一次全渲染又长又卡；每次只显示一页 -->
   <div class="pager" id="plPager" hidden>
@@ -212,6 +222,6 @@
 
 <audio id="audio" preload="none"></audio>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=8.1"></script>
+<script src="/static/app.js?v=8.2"></script>
 </body>
 </html>

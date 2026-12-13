@@ -103,6 +103,8 @@ function runSearch() {
   $('#results').innerHTML = '';
   $('#placeholder').hidden = true;
   $('#resultsHead').hidden = false;
+  $('#searchHead').hidden = false;
+  searchPage = 0; applySearchPage();
   // v4.8: the button stays enabled while searching — a new keyword starts
   // a new search at once (the old stream is closed above). Disabling it
   // was why "换关键词无法搜索" while the first search was still running.
@@ -120,7 +122,8 @@ function runSearch() {
       queue.push(t.token);
       addRow(t);
       count++;
-      setStatus(true, `已找到 ${count} 首…`);
+      $('#searchCount').textContent = `搜索“${q}”，找到 ${count} 首单曲`;
+      applySearchPage();
     },
     source_start() {},
     source_done(ev) { pending.delete(ev.source); },
@@ -135,7 +138,7 @@ function runSearch() {
         $('#placeholder').querySelector('p').textContent = '换个关键词，或在上方启用更多音乐源。';
         setStatus(false, '');
       } else {
-        setStatus(false, `共 ${count} 首`);
+        setStatus(false, ''); applySearchPage();
       }
     },
     onerror() {
@@ -854,6 +857,8 @@ function openExistingPlaylist(data) {
   $('#results').innerHTML = '';
   $('#placeholder').hidden = true;
   $('#resultsHead').hidden = false;
+  $('#searchHead').hidden = false;
+  searchPage = 0; applySearchPage();
 
   $('#plBar').hidden = false;
   $('#plName').textContent = data.name || '导入的歌单';
@@ -902,6 +907,8 @@ function startPlaylist(data) {
   $('#results').innerHTML = '';
   $('#placeholder').hidden = true;
   $('#resultsHead').hidden = false;
+  $('#searchHead').hidden = false;
+  searchPage = 0; applySearchPage();
 
   $('#plBar').hidden = false;
   $('#plName').textContent = data.name || '导入的歌单';
@@ -1164,6 +1171,8 @@ async function showLibrary() {
   $('#results').innerHTML = '';
   $('#placeholder').hidden = true;
   $('#resultsHead').hidden = false;
+  $('#searchHead').hidden = false;
+  searchPage = 0; applySearchPage();
   $('#plBar').hidden = true;
   $('#libBar').hidden = false;
   $('#libFilter').value = '';
@@ -1266,3 +1275,42 @@ function syncBuffered() {
 audio.addEventListener('progress', syncBuffered);
 audio.addEventListener('timeupdate', syncBuffered);
 audio.addEventListener('loadedmetadata', syncBuffered);
+
+
+/* v8.2: NetEase-style search page pagination, 10 per page */
+let searchPage = 0;
+const SEARCH_PAGE_SIZE = 10;
+function applySearchPage() {
+  const rows = [...document.querySelectorAll('#results .row')];
+  const inPlaylist = !!document.querySelector('#plBar:not([hidden])');
+  const pager = document.getElementById('searchPager');
+  if (!pager) return;
+  if (inPlaylist || rows.length <= SEARCH_PAGE_SIZE) {
+    pager.hidden = inPlaylist || rows.length === 0;
+    if (inPlaylist) return;
+    rows.forEach(r => r.style.display = '');
+    if (rows.length) renderSearchPager(1, rows.length);
+    return;
+  }
+  const pages = Math.ceil(rows.length / SEARCH_PAGE_SIZE);
+  searchPage = Math.min(searchPage, pages - 1);
+  rows.forEach((r, i) => r.style.display =
+    (i >= searchPage * SEARCH_PAGE_SIZE && i < (searchPage + 1) * SEARCH_PAGE_SIZE) ? '' : 'none');
+  pager.hidden = false;
+  renderSearchPager(pages, rows.length);
+}
+function renderSearchPager(pages, total) {
+  const info = document.getElementById('searchPageInfo');
+  const nums = document.getElementById('searchPages');
+  if (info) info.textContent = `第 ${searchPage + 1}/${pages} 页 · 共 ${total} 首`;
+  if (nums) nums.innerHTML = Array.from({length: pages}, (_, i) =>
+    `<button type="button" data-page="${i}" class="${i === searchPage ? 'on' : ''}">${i + 1}</button>`).join('');
+  document.getElementById('searchPrev').disabled = searchPage === 0;
+  document.getElementById('searchNext').disabled = searchPage >= pages - 1;
+}
+document.getElementById('searchPrev').onclick = () => { if (searchPage > 0) { searchPage--; applySearchPage(); } };
+document.getElementById('searchNext').onclick = () => { searchPage++; applySearchPage(); };
+document.getElementById('searchPages').onclick = (e) => {
+  const b = e.target.closest('button[data-page]');
+  if (b) { searchPage = Number(b.dataset.page); applySearchPage(); }
+};
