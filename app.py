@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "7.1"
+VERSION = "7.2"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -2718,7 +2718,8 @@ def api_stream(token):
     # audio in <1s. Redirect iOS straight to the upstream CDN; desktop
     # keeps the proxy (visualizer needs same-origin/CORS).
     ua = request.headers.get('User-Agent') or ''
-    if re.search(r'iPhone|iPad|iPod', ua):
+    is_ios = bool(re.search(r'iPhone|iPad|iPod', ua))
+    if True:
         if entry.get('source') not in ('NeteaseMusicClient', 'MiguMusicClient',
                                        'KugouMusicClient'):
             # v6.8: old playlist entries matched to blocked aggregators
@@ -2728,11 +2729,14 @@ def api_stream(token):
                 song = entry['song_info']
                 url = getattr(song, 'download_url', None)
                 ext = (str(song.ext) or 'mp3').lstrip('.').lower()
-        if entry.get('source') in ('NeteaseMusicClient', 'MiguMusicClient'):
+        # v7.2: desktop proxying through the tunnel stutters too
+        # (10 MB body took ~7s, browser kept re-requesting ranges).
+        # Direct for NetEase/Migu everywhere and Kugou on desktop;
+        # Kugou on iOS still proxies (direct links error there).
+        if entry.get('source') in ('NeteaseMusicClient', 'MiguMusicClient') or \
+                (entry.get('source') == 'KugouMusicClient' and not is_ios):
             _timing_log(f'stream redirect-direct song={getattr(song, "song_name", "")!r} source={entry.get("source")} range={request.headers.get("Range") or "-"}')
             return redirect(url, code=302)
-        # Kugou (and anything else) proxies: direct Kugou CDN links error
-        # on iOS and the player looped refresh -> same song -> error.
 
     upstream_headers = dict(entry['headers'])
     range_header = request.headers.get('Range')
