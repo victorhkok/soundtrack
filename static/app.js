@@ -1546,20 +1546,37 @@ async function openAdmin() {
   body.innerHTML = '<p class="modal-hint">加载中…</p>';
   const d = await fetch('/api/admin/users').then(r => r.json()).catch(() => null);
   if (!d) { body.innerHTML = '<p class="modal-hint">读取失败</p>'; return; }
-  let html = '<h4 class="admin-h">管理员账号</h4><div class="admin-tags">' +
-    d.admins.map(a => `<span class="admin-tag">${esc(a)}</span>`).join('') + '</div>';
-  html += '<h4 class="admin-h">注册用户（' + d.users.length + '）</h4>';
-  if (!d.users.length) html += '<p class="modal-hint">还没有注册用户</p>';
-  d.users.forEach(u => {
-    html += `<div class="admin-row">
-      <div class="admin-avatar">${esc((u.nickname || u.user).slice(0,1).toUpperCase())}</div>
-      <div class="history-main"><div class="history-name">${esc(u.nickname)}</div>
-      <div class="history-meta">@${esc(u.user)}</div></div>
-      <button type="button" class="history-rematch" data-reset="${esc(u.user)}">重置密码</button>
-      <button type="button" class="history-del" data-del="${esc(u.user)}">删除</button>
-    </div>`;
+  let html = `<div class="admin-stats">
+      <div class="admin-stat"><b>${d.admins.length}</b><span>管理员</span></div>
+      <div class="admin-stat"><b>${d.users.length}</b><span>注册用户</span></div>
+      <div class="admin-stat"><b>${d.admins.length + d.users.length}</b><span>总账号</span></div>
+    </div>
+    <input id="adminSearch" class="admin-search" placeholder="搜索用户…">
+    <table class="admin-table"><thead><tr><th>用户</th><th>账号</th><th>角色</th><th style="text-align:right">操作</th></tr></thead><tbody>`;
+  d.admins.forEach(a => {
+    const rec = d.users.find(u => u.user === a);
+    html += `<tr data-name="${esc(a)}"><td><div class="admin-user"><div class="admin-avatar">${esc(a.slice(0,1).toUpperCase())}</div>
+      <b>${esc(rec ? rec.nickname : a)}</b></div></td><td class="admin-muted">@${esc(a)}</td>
+      <td><span class="role-badge admin">管理员</span></td><td></td></tr>`;
   });
+  d.users.filter(u => !d.admins.includes(u.user)).forEach(u => {
+    html += `<tr data-name="${esc(u.user + ' ' + u.nickname)}"><td><div class="admin-user">
+      <div class="admin-avatar gray">${esc((u.nickname || u.user).slice(0,1).toUpperCase())}</div>
+      <b>${esc(u.nickname)}</b></div></td><td class="admin-muted">@${esc(u.user)}</td>
+      <td><span class="role-badge">用户</span></td>
+      <td style="text-align:right;white-space:nowrap">
+        <button type="button" class="admin-btn" data-reset="${esc(u.user)}">重置密码</button>
+        <button type="button" class="admin-btn danger" data-del="${esc(u.user)}">删除</button>
+      </td></tr>`;
+  });
+  html += '</tbody></table>';
   body.innerHTML = html;
+  document.getElementById('adminSearch').oninput = (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    body.querySelectorAll('.admin-table tbody tr').forEach(tr => {
+      tr.style.display = tr.dataset.name.toLowerCase().includes(q) ? '' : 'none';
+    });
+  };
   body.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
     if (!confirm(`删除用户 ${b.dataset.del}？`)) return;
     await fetch(`/api/admin/users/${encodeURIComponent(b.dataset.del)}`, { method: 'DELETE' });
