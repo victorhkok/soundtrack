@@ -677,7 +677,7 @@ class NeteaseMusicClient(BaseMusicClient):
                     _d0 = safeextractfromdict(download_result, ['data', 0], {}) or {}
                     _size = int(_d0.get('size') or 0)
                     _ext = str(_d0.get('type') or 'mp3').lower().lstrip('.')
-                    download_url_status = {'ext': _ext, 'file_size_bytes': _size, 'file_size': f'{_size/1048576:.2f} MB' if _size else '', 'download_url': download_url}
+                    download_url_status = {'ok': True, 'ext': _ext, 'file_size_bytes': _size, 'file_size': f'{_size/1048576:.2f} MB' if _size else '', 'download_url': download_url}
                 else:
                     download_url_status: dict = self.audio_link_tester.test(url=download_url, request_overrides=request_overrides, renew_session=True)
                 song_info = SongInfo(
