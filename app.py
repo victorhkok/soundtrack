@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "6.6"
+VERSION = "6.7"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -1810,6 +1810,12 @@ def _is_logged_in():
 @app.before_request
 def _require_auth():
     request._timing_t0 = time.time()
+    # v6.7: force HTTPS. On plain HTTP Safari showed "不安全" and the
+    # login cookie did not stick, looping back to the login page.
+    if (request.headers.get('X-Forwarded-Proto') == 'http'
+            and request.method == 'GET'
+            and request.remote_addr not in ('127.0.0.1', '::1')):
+        return redirect('https://' + request.host + request.full_path.rstrip('?'), code=301)
     # healthcheck runs on loopback without credentials
     if request.remote_addr in ('127.0.0.1', '::1'):
         return None
