@@ -670,7 +670,7 @@ def _track_payload(song_info, token, source=None):
         'lossless': ext in {'flac', 'wav', 'ape', 'alac'},
         'preview_only': _is_preview(song_info),
         'source_label': SOURCE_LABELS.get(source, ''),
-        'latency_ms': int((_SOURCE_HEALTH.get(source) or {}).get('ema', 0) * 1000) if source else 0,
+        'latency_ms': int((SOURCE_HEALTH.get(source) or {}).get('ema', 0) * 1000) if source else 0,
     }
 
 
