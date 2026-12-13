@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "8.6"
+VERSION = "8.7"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -1923,6 +1923,9 @@ def api_register():
     password = data.get('password') or '123456'
     if not username or len(username) > 32 or '.' in username:
         return jsonify({'error': '用户名不合法'}), 400
+    invite = os.environ.get('INVITE_CODE', '')
+    if invite and not secrets.compare_digest(str(data.get('invite_code') or ''), invite):
+        return jsonify({'error': '邀请码不对'}), 403
     if _CAPTCHAS.pop(data.get('captcha_token'), None) != data.get('captcha_answer'):
         return jsonify({'error': '验证码不对'}), 400
     secret = os.environ.get('TURNSTILE_SECRET_KEY', '')

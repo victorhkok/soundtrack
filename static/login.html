@@ -81,6 +81,7 @@
       <button type="submit" id="loginBtn">登 录</button>
     </form>
     <div id="regBox" hidden>
+      <label>邀请码</label><input id="inviteCode" type="text" placeholder="输入邀请码">
       <label>验证码 <span id="captchaQ"></span></label>
       <input id="captchaA" type="number" placeholder="输入计算结果">
       <div id="turnstileBox" style="margin-top:14px"></div>
@@ -130,7 +131,7 @@
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: user.value.trim(), password: pass.value, captcha_token: captchaToken, captcha_answer: Number(document.getElementById('captchaA').value), turnstile_token: turnstileToken })
+        body: JSON.stringify({ username: user.value.trim(), password: pass.value, captcha_token: captchaToken, captcha_answer: Number(document.getElementById('captchaA').value), turnstile_token: turnstileToken, invite_code: document.getElementById('inviteCode').value.trim() })
       });
       var data = await res.json().catch(function () { return {}; });
       if (res.ok) {
