@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "6.2"
+VERSION = "6.3"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -2620,19 +2620,18 @@ def api_stream(token):
                              args=(track_id, url, dict(entry['headers']),
                                    entry['cookies'], ext), daemon=True).start()
 
+    # v6.3: iOS playback through the Cloudflare/InstaBox tunnel stalls
+    # (15s to start, stops after ~17s) even though the server sends the
+    # audio in <1s. Redirect iOS straight to the upstream CDN; desktop
+    # keeps the proxy (visualizer needs same-origin/CORS).
+    ua = request.headers.get('User-Agent') or ''
+    if re.search(r'iPhone|iPad|iPod', ua):
+        _timing_log(f'stream redirect-direct song={getattr(song, "song_name", "")!r} source={entry.get("source")} range={request.headers.get("Range") or "-"}')
+        return redirect(url, code=302)
+
     upstream_headers = dict(entry['headers'])
     range_header = request.headers.get('Range')
-    # v6.1: iOS asks for the whole file (bytes=0-10862802) and the
-    # Cloudflare/InstaBox chain appears to buffer it, so playback waits
-    # 10s+ even though the server sends it in <1s. Cap each Range reply
-    # to 1 MiB; the player then pulls the next range progressively.
     if range_header:
-        m = re.match(r'bytes=(\d+)-(\d*)', range_header)
-        if m:
-            start = int(m.group(1))
-            end = int(m.group(2)) if m.group(2) else start + 1024 * 1024 - 1
-            end = min(end, start + 1024 * 1024 - 1)
-            range_header = f'bytes={start}-{end}'
         upstream_headers['Range'] = range_header
 
     stream_t0 = time.time()
