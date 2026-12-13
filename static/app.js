@@ -365,7 +365,7 @@ audio.addEventListener('loadedmetadata', () => { $('#durTime').textContent = fmt
 // v4.9: while the player waits for data (e.g. a stale link is being
 // re-resolved, ~2s) the time sat at 0:00 with no feedback and looked
 // broken — say so instead, and restore the duration once it plays.
-audio.addEventListener('waiting', () => { $('#durTime').textContent = '加载中…'; });
+/* v7.9: no loading text; buffered range shown as gray fill instead */
 audio.addEventListener('playing', () => { if (isFinite(audio.duration)) $('#durTime').textContent = fmt(audio.duration); });
 audio.addEventListener('timeupdate', () => {
   const d = audio.duration || 0, c = audio.currentTime || 0;
@@ -1249,3 +1249,18 @@ document.querySelectorAll('.seek-btn').forEach((b) => {
     audio.currentTime = Math.min(audio.duration, Math.max(0, audio.currentTime + Number(b.dataset.seek)));
   });
 });
+
+
+/* v7.9: buffered progress (gray) under played progress (red) */
+function syncBuffered() {
+  if (!audio.duration || !audio.buffered.length) return;
+  const end = audio.buffered.end(audio.buffered.length - 1);
+  const p = Math.min(100, end / audio.duration * 100) + '%';
+  const a = document.getElementById('seekBuffered');
+  const b = document.getElementById('lyrSeekBuffered');
+  if (a) a.style.width = p;
+  if (b) b.style.width = p;
+}
+audio.addEventListener('progress', syncBuffered);
+audio.addEventListener('timeupdate', syncBuffered);
+audio.addEventListener('loadedmetadata', syncBuffered);

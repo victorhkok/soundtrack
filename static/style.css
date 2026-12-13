@@ -626,3 +626,9 @@ body.is-playing .srcbar{max-height:0;opacity:0;overflow:hidden}
   .seek-knob{width:11px;height:11px;background:#fff;border:2px solid var(--netease-red)}
   .time{color:#888;font-size:11px}
 }
+
+/* v7.9 dual-color progress: buffered gray, played red */
+.seek-track{position:relative}
+.seek-buffered{position:absolute;left:0;top:0;height:100%;width:0;background:#5a5a5a;border-radius:inherit}
+.seek-fill{position:relative;z-index:1}
+.seek-knob{z-index:2}
