@@ -41,7 +41,7 @@ _library.init_db()
 
 # 版本号唯一来源：每次发版只改这里，登录页的版本号从这里读，
 # 不在 HTML 里写死，升级后自动变。
-VERSION = "5.7"
+VERSION = "5.8"
 
 # --- timeout safety net for musicdl internals --------------------------------
 # Root cause of "search returns 0 / matching stuck at 0/N": musicdl's
@@ -696,8 +696,8 @@ def search_stream(keyword, sources, fallback_sources=None):
             url = getattr(song, 'download_url', None)
             if not isinstance(url, str) or not url.startswith('http'):
                 continue
-            if _is_preview(song):
-                continue  # v5.5: incomplete preview clips are blocked
+            if _is_preview(song) or _is_lossless(song):
+                continue  # v5.5/v5.8: no preview clips, no slow FLAC
             ident = str(getattr(song, 'identifier', None))
             with seen_lock:
                 if ident in seen_identifiers:
@@ -841,8 +841,8 @@ def _drain(buckets, cursors, source, seen, lock, emit):
         while cursors[i] < len(bucket):
             song_info = bucket[cursors[i]]
             cursors[i] += 1
-            if _is_preview(song_info):
-                continue  # v5.5: incomplete preview clips are blocked
+            if _is_preview(song_info) or _is_lossless(song_info):
+                continue  # v5.5/v5.8: no preview clips, no slow FLAC
             try:
                 ident = str(getattr(song_info, 'identifier', None))
                 with lock:
@@ -1431,7 +1431,7 @@ def _match_entry(entry, sources, per_source_timeout=15.0, playlist=None,
             if row:
                 song = _library.rebuild_song(row)
                 if song is not None and getattr(song, 'download_url', None):
-                    if _is_preview(song):
+                    if _is_preview(song) or _is_lossless(song):
                         lib_preview = (song, row['source'] or sources[0])
                     else:
                         return (song, row['source'] or sources[0])
@@ -1516,7 +1516,7 @@ def _resolve_stream(job):
             # a library preview is not replayed at once: it goes through
             # _match_entry like any other entry, so a full recording can
             # replace it; it is only the fallback if nothing better is found
-            if _is_preview(song):
+            if _is_preview(song) or _is_lossless(song):
                 pre_preview[e['index']] = (song, (row or {}).get('source') or sources[0])
             else:
                 pre_hit[e['index']] = (song, (row or {}).get('source') or sources[0])
