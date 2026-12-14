@@ -714,3 +714,12 @@ body.is-playing .srcbar{max-height:0;opacity:0;overflow:hidden}
 .disc-subbar button{background:none;border:none;color:#ffd7d7;padding:5px 16px;border-radius:999px;cursor:pointer;font-size:14px}
 .disc-subbar button.on{background:#9b0909;color:#fff}
 .disc-subbar button:hover{color:#fff}
+
+/* v1.0.0.7 mobile pager fix */
+@media (max-width:640px){
+  .pager{flex-wrap:wrap;gap:8px;margin:6px 8px 14px;padding:10px 8px}
+  .pager-info{order:3;width:100%;text-align:center;white-space:normal}
+  .pager button{padding:7px 12px}
+  .disc-subbar{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .disc-subbar button{white-space:nowrap}
+}
